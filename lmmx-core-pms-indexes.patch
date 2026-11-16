@@ -1,0 +1,219 @@
+diff --git a/firestore.indexes.json b/firestore.indexes.json
+index adbaee4..a927f03 100644
+--- a/firestore.indexes.json
++++ b/firestore.indexes.json
+@@ -404,6 +404,214 @@
+         { "fieldPath": "status", "order": "ASCENDING" },
+         { "fieldPath": "createdAt", "order": "ASCENDING" }
+       ]
++    },
++    {
++      "collectionGroup": "lmm_tenants",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "deskCode",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "createdAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmm_tenants",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "deskCode",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "status",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "createdAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmm_tenants",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "status",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "createdAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmm_tenants",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "deskCode",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "nameTokens",
++          "arrayConfig": "CONTAINS"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_payments",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "tenantId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "status",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "createdAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_payments",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "tenantId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "createdAt",
++          "order": "ASCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_payments",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "status",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "creditedAt",
++          "order": "ASCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_settlements",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "status",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "paidAt",
++          "order": "ASCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_audit",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "tenantId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "seq",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_audit",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "action",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "seq",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_audit",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "actor.deskCode",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "seq",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_desk_earnings",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "deskCode",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "createdAt",
++          "order": "ASCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "lmmx_leads",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "stage",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "updatedAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "desk_ledger",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "agentId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "kind",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "createdAt",
++          "order": "ASCENDING"
++        }
++      ]
+     }
+   ],
+   "fieldOverrides": [
