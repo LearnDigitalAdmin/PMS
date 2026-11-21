@@ -90,13 +90,13 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
     return () => { document.removeEventListener('keydown', key); prev?.focus?.(); };
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 p-0 sm:items-center sm:p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={id} className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-surface p-5 shadow-pop focus:outline-none sm:rounded-3xl">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 id={id} className="text-base font-semibold text-ink">{title}</h2>
-          <button type="button" onClick={onClose} aria-label={t('common.close')} className="flex h-9 w-9 items-center justify-center rounded-full text-ink-subtle hover:bg-surface-sunken"><X className="h-4 w-4" /></button>
+    <div className="ui-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={id} className="ui-modal ui-modal-md focus:outline-none">
+        <div className="ui-modal-header">
+          <h2 id={id} className="min-w-0 flex-1 text-base font-semibold text-ink">{title}</h2>
+          <button type="button" onClick={onClose} aria-label={t('common.close')} className="ui-modal-close"><X className="h-4 w-4" /></button>
         </div>
-        {children}
+        <div className="ui-modal-body">{children}</div>
       </div>
     </div>
   );

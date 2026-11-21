@@ -1159,24 +1159,24 @@ const handleSave = async () => {
   // Replace the main return statement with this conditional layout:
 return (
   <div className={isModal 
-      ? "ui-page-overlay" 
+      ? "ui-modal-page" 
       : "min-h-screen bg-surface-muted"}>
     {/* Header */}
-    <div className={`bg-surface shadow-sm ${isModal ? 'flex-shrink-0' : ''}`}>
-      <div className="max-w-4xl mx-auto px-4 py-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+    <div className={`bg-surface shadow-sm ${isModal ? 'flex-shrink-0 border-b border-line' : ''}`}>
+      <div className="max-w-4xl mx-auto px-4 py-3 sm:py-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               onClick={() => setShowDiscardDialog(true)}
               className="p-2 hover:bg-surface-sunken rounded-lg"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
-            <h1 className="text-xl font-semibold text-ink">
+            <h1 className="truncate text-lg sm:text-xl font-semibold text-ink">
               {invoiceId ? 'Edit Invoice' : 'Create New Invoice'}
             </h1>
           </div>
-          <div className="text-sm text-ink-subtle">
+          <div className="shrink-0 text-xs sm:text-sm text-ink-subtle">
             Step {currentStep + 1} of {steps.length}
           </div>
         </div>
@@ -1223,16 +1223,16 @@ return (
     </div>
 
     {/* Content */}
-    <div className={`${isModal ? 'flex-1 overflow-y-auto' : 'flex-grow'}`}>
-      <div className="max-w-2xl mx-auto px-4 py-8">
-        <div className="bg-surface rounded-lg shadow-sm p-6">
+    <div className={`${isModal ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain' : 'flex-grow'}`}>
+      <div className="max-w-2xl mx-auto px-4 py-4 sm:py-8">
+        <div className="bg-surface rounded-lg shadow-sm p-4 sm:p-6">
           {renderStep()}
         </div>
       </div>
     </div>
 
     {/* Navigation */}
-    <div className={`bg-surface border-t shadow-lg ${isModal ? 'flex-shrink-0' : 'fixed bottom-0 left-0 right-0'}`}>
+    <div className={`bg-surface border-t shadow-lg ${isModal ? 'flex-shrink-0 pb-[env(safe-area-inset-bottom,0px)]' : 'fixed bottom-0 left-0 right-0'}`}>
       <div className="max-w-2xl mx-auto px-4 py-4">
         <div className="flex justify-between">
           <button
@@ -1272,11 +1272,11 @@ return (
 
     {/* Discard Dialog */}
     {showDiscardDialog && (
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-        <div className="bg-surface rounded-lg max-w-md w-full">
-          <div className="p-6">
+      <div className="ui-modal-backdrop z-[110]" role="alertdialog" aria-modal="true" aria-label="Discard changes">
+        <div className="ui-modal ui-modal-sm">
+          <div className="ui-modal-body">
             <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 bg-red-100 dark:bg-red-500/15 rounded-full flex items-center justify-center">
+              <div className="w-10 h-10 shrink-0 bg-red-100 dark:bg-red-500/15 rounded-full flex items-center justify-center">
                 <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400" />
               </div>
               <h3 className="text-lg font-semibold">Discard Changes?</h3>

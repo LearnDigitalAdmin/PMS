@@ -166,14 +166,14 @@ const RenewPlanModal: React.FC<RenewPlanModalProps> = ({ isOpen, onClose, mode, 
 
   return (
     <div
-      className="fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/55 backdrop-blur-sm md:items-center md:p-6"
+      className="ui-modal-backdrop z-[110]"
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onClick={(e) => { if (e.target === e.currentTarget && !paying) onClose(); }}
     >
-      <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-line bg-surface text-ink shadow-pop md:rounded-3xl">
-        <div className="sticky top-0 z-10 flex items-start justify-between gap-3 bg-gradient-to-r from-brand-600 to-indigo-600 px-5 py-4 text-white">
+      <div className="ui-modal ui-modal-lg">
+        <div className="ui-modal-header border-transparent bg-gradient-to-r from-brand-600 to-indigo-600 text-white">
           <div className="min-w-0">
             <h3 className="flex items-center gap-2 text-lg font-bold">
               {tab === 'renew' ? <RefreshCw className="h-5 w-5 shrink-0" /> : <Crown className="h-5 w-5 shrink-0" />}
@@ -186,13 +186,13 @@ const RenewPlanModal: React.FC<RenewPlanModalProps> = ({ isOpen, onClose, mode, 
               </p>
             )}
           </div>
-          <button onClick={onClose} disabled={paying} aria-label="Close" className="rounded-full p-1.5 text-white/85 hover:bg-white/15 hover:text-white">
+          <button onClick={onClose} disabled={paying} aria-label="Close" className="ui-modal-close text-white/85 hover:bg-white/15 hover:text-white">
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {sent ? (
-          <div className="space-y-4 p-6 text-center">
+          <div className="ui-modal-body space-y-4 text-center">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" />
             <h4 className="text-lg font-bold">Check your phone</h4>
             <p className="text-sm text-ink-muted">
@@ -201,7 +201,7 @@ const RenewPlanModal: React.FC<RenewPlanModalProps> = ({ isOpen, onClose, mode, 
             <button onClick={onClose} className="w-full rounded-xl bg-brand-600 py-3 font-semibold text-white hover:bg-brand-700">Done</button>
           </div>
         ) : (
-          <div className="space-y-5 p-5">
+          <div className="ui-modal-body space-y-5">
             {canRenew && upgradeTiers.length > 0 && (
               <div className="grid grid-cols-2 gap-1 rounded-xl bg-surface-sunken p-1 text-sm font-semibold">
                 {(['renew', 'upgrade'] as const).map((t) => (
@@ -274,6 +274,7 @@ const RenewPlanModal: React.FC<RenewPlanModalProps> = ({ isOpen, onClose, mode, 
 
             {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">{error}</p>}
 
+            <div className="ui-modal-footer-sticky">
             <button
               onClick={handlePay}
               disabled={paying || loadingPrices || price === undefined}
@@ -281,6 +282,7 @@ const RenewPlanModal: React.FC<RenewPlanModalProps> = ({ isOpen, onClose, mode, 
             >
               {paying ? <><Loader2 className="h-5 w-5 animate-spin" /> Sending request…</> : `Pay ${price !== undefined ? formatKES(price) : ''} with M-Pesa`}
             </button>
+            </div>
           </div>
         )}
       </div>

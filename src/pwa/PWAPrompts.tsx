@@ -125,7 +125,7 @@ function InstallSheet() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[70] flex items-end justify-center bg-black/40 md:items-center"
+          className="ui-modal-backdrop z-[110]"
           onClick={closeSheet}
         >
           <motion.div
@@ -136,22 +136,23 @@ function InstallSheet() {
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 40, opacity: 0 }}
             transition={{ duration: 0.22, ease: 'easeOut' }}
-            className="w-full rounded-t-2xl bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] text-ink shadow-2xl md:max-w-md md:rounded-2xl"
+            className="ui-modal ui-modal-md"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center gap-3">
+            <div className="ui-modal-header !items-center">
               <BrandMark />
-              <h2 className="flex-1 text-lg font-semibold">{title}</h2>
+              <h2 className="min-w-0 flex-1 text-lg font-semibold">{title}</h2>
               <button
                 type="button"
                 onClick={closeSheet}
                 aria-label="Close"
-                className="flex h-8 w-8 items-center justify-center rounded-full text-ink-muted hover:bg-surface-sunken"
+                className="ui-modal-close"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <ol className="mt-4 space-y-3">
+            <div className="ui-modal-body">
+            <ol className="space-y-3">
               {steps.map((s, i) => (
                 <li key={i} className="flex gap-3 text-sm text-ink-soft">
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-50 text-xs font-bold text-brand-700 dark:bg-brand-500/15 dark:text-brand-300">
@@ -169,6 +170,7 @@ function InstallSheet() {
             >
               Got it
             </button>
+            </div>
           </motion.div>
         </motion.div>
       )}

@@ -718,9 +718,10 @@ const handleShareOption = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary
 
       {/* Export Modal */}
       {exportModalVisible && (
-        <div className="ui-sheet-backdrop">
-          <div className="bg-surface rounded-t-2xl w-full ui-sheet-panel p-6 space-y-4">
-            <div className="w-12 h-1 bg-line-strong rounded-full mx-auto mb-4"></div>
+        <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Export invoices">
+          <div className="ui-modal ui-modal-md">
+            <div className="ui-modal-handle" />
+            <div className="ui-modal-body space-y-4">
             <h3 className="text-lg font-semibold text-center">Export Invoices</h3>
             
             <div className="space-y-3">
@@ -745,15 +746,17 @@ const handleShareOption = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary
             >
               Cancel
             </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* Share Modal */}
       {shareModalVisible && selectedInvoiceForShare && (
-        <div className="ui-sheet-backdrop">
-          <div className="bg-surface rounded-t-2xl w-full ui-sheet-panel p-6 space-y-4 max-h-[80vh] overflow-y-auto">
-            <div className="w-12 h-1 bg-line-strong rounded-full mx-auto mb-4"></div>
+        <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Share invoice">
+          <div className="ui-modal ui-modal-md">
+            <div className="ui-modal-handle" />
+            <div className="ui-modal-body space-y-4">
             <h3 className="text-lg font-semibold text-center">Share Invoice #{selectedInvoiceForShare.invoiceNumber}</h3>
             
             <div className="space-y-3">
@@ -815,14 +818,15 @@ const handleShareOption = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary
             >
               Cancel
             </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* Add Invoice Modal */}
       {showAddInvoiceModal && (
-        <div className="ui-page-overlay">
-          <div className="bg-surface rounded-lg w-full max-w-4xl max-h-[95vh] overflow-hidden">
+        <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Invoice editor">
+          <div className="ui-modal ui-modal-2xl ui-modal-tall">
             <AddInvoice
               propertyId={prefilledPropertyId}
               tenantId={prefilledTenantId}
@@ -838,8 +842,8 @@ const handleShareOption = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary
 
       {/* View Invoice Modal */}
       {showInvoiceModal && (
-        <div className="ui-page-overlay">
-          <div className="bg-surface rounded-lg w-full max-w-4xl max-h-[95vh] overflow-hidden">
+        <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Invoice">
+          <div className="ui-modal ui-modal-2xl ui-modal-tall">
             <AnInvoice
               invoiceId={invoiceId}
               onBack={handleCloseInvoice}

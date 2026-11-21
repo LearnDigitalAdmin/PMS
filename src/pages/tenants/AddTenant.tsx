@@ -233,23 +233,24 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
   };
 
   return (
-    <div className="fixed bottom-17 inset-0 md:bottom-0 bg-black/50 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-      <div className="bg-surface rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] overflow-hidden">
+    <div className="ui-modal-backdrop z-[110]" role="dialog" aria-modal="true" aria-label={isEditMode ? 'Edit tenant' : 'Add new tenant'}>
+      <div className="ui-modal ui-modal-xl">
         {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b border-line">
-          <h2 className="text-xl font-semibold text-ink">
+        <div className="ui-modal-header !items-center">
+          <h2 className="min-w-0 text-lg sm:text-xl font-semibold text-ink">
             {isEditMode ? 'Edit Tenant' : 'Add New Tenant'}
           </h2>
           <button
             onClick={handleClose}
-            className="p-2 hover:bg-surface-sunken rounded-full transition-colors"
+            aria-label="Close"
+            className="ui-modal-close !my-0"
           >
             <X className="h-5 w-5 text-ink-subtle" />
           </button>
         </div>
 
         {/* Form */}
-        <div className="p-6 overflow-y-auto max-h-[calc(90vh-140px)]">
+        <div className="ui-modal-body">
           <form onSubmit={handleSubmit} className="space-y-6">
             {/* Basic Information */}
             <div>
@@ -561,7 +562,7 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-3 p-6 border-t border-line bg-surface-muted">
+        <div className="ui-modal-footer bg-surface-muted">
           <button
             type="button"
             onClick={handleClose}

@@ -121,23 +121,24 @@ const ExpenseModal: React.FC<ExpenseModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4">
-      <div className="bg-surface rounded-xl w-full max-w-md max-h-[90vh] overflow-hidden">
-        <div className="p-6 border-b border-line">
-          <div className="flex items-center justify-between">
-            <h3 className="text-lg font-semibold text-ink">
+    <div className="ui-modal-backdrop z-[110]" role="dialog" aria-modal="true" aria-label="Business expense">
+      <div className="ui-modal ui-modal-md">
+        <div className="ui-modal-header !items-center">
+          <div className="flex w-full min-w-0 items-center justify-between gap-3">
+            <h3 className="min-w-0 text-lg font-semibold text-ink">
               {expense ? 'Edit Business Expense' : 'Add Business Expense'}
             </h3>
             <button
               onClick={onClose}
-              className="p-2 hover:bg-surface-sunken rounded-lg transition-colors"
+              aria-label="Close"
+              className="ui-modal-close !my-0"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="ui-modal-body space-y-4">
           <div>
             <label className="block text-sm font-medium text-ink-soft mb-2">
               Property (Optional)
@@ -243,7 +244,7 @@ const ExpenseModal: React.FC<ExpenseModalProps> = ({
             />
           </div>
 
-          <div className="flex gap-3 pt-4">
+          <div className="ui-modal-footer-sticky flex gap-3">
             <button
               type="button"
               onClick={onClose}
@@ -381,23 +382,24 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed bottom-17 inset-0 md:bottom-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-surface rounded-xl w-full max-w-7xl max-h-[95vh] overflow-hidden flex flex-col">
+    <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Agent business dashboard">
+      <div className="ui-modal ui-modal-4xl ui-modal-tall">
         {/* Header */}
-        <div className="p-6 border-b border-line bg-gradient-to-r from-blue-50 dark:from-blue-500/10 to-indigo-50 dark:to-indigo-500/10">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center">
-              <div className="w-12 h-12 bg-gradient-to-br from-brand-500 to-indigo-600 rounded-lg flex items-center justify-center mr-4">
+        <div className="shrink-0 border-b border-line bg-gradient-to-r from-blue-50 dark:from-blue-500/10 to-indigo-50 dark:to-indigo-500/10 px-4 py-4 sm:px-6">
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <div className="flex min-w-0 items-center">
+              <div className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 bg-gradient-to-br from-brand-500 to-indigo-600 rounded-lg flex items-center justify-center mr-3 sm:mr-4">
                 <Briefcase className="w-6 h-6 text-white" />
               </div>
-              <div>
-                <h2 className="text-2xl font-bold text-ink">Agent Business Dashboard</h2>
+              <div className="min-w-0">
+                <h2 className="text-lg sm:text-2xl font-bold text-ink">Agent Business Dashboard</h2>
                 <p className="text-sm text-ink-muted">{getMonthName(selectedMonth)}</p>
               </div>
             </div>
             <button
               onClick={onClose}
-              className="p-2 hover:bg-surface/50 rounded-lg transition-colors"
+              aria-label="Close"
+              className="ui-modal-close"
             >
               <X className="w-6 h-6" />
             </button>
@@ -450,7 +452,7 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
           </div>
 
           {/* Navigation Tabs */}
-          <div className="flex space-x-1 mt-4">
+          <div className="flex space-x-1 mt-4 overflow-x-auto pb-1">
             {[
               { id: 'summary', label: 'Business Summary', icon: BarChart3 },
               { id: 'pl', label: 'P&L Statement', icon: Calculator },
@@ -460,7 +462,7 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`flex items-center px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                className={`flex shrink-0 items-center whitespace-nowrap px-3 sm:px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
                   activeTab === tab.id
                     ? 'bg-surface text-blue-600 dark:text-blue-400 shadow-sm'
                     : 'text-ink-muted hover:text-ink hover:bg-surface/50'
@@ -474,7 +476,7 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
           {loading ? (
             <div className="flex items-center justify-center h-64">
               <div className="flex items-center text-ink-subtle">
@@ -483,7 +485,7 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
               </div>
             </div>
           ) : (
-            <div ref={reportRef} className="p-6">
+            <div ref={reportRef} className="p-4 sm:p-6">
               {activeTab === 'summary' && summary && (
                 <div className="space-y-6">
                   {/* Key Metrics */}

@@ -290,7 +290,7 @@ const Property: React.FC<PropertyProps> = ({
 
 
 return (
-    <div className={isModal ? "ui-page-overlay" : "min-h-screen bg-surface-muted"}>
+    <div className={isModal ? "ui-modal-page" : "min-h-screen bg-surface-muted"}>
       {/* Sticky Header */}
       <div className="sticky top-0 bg-surface shadow-sm border-b border-line-soft z-20 flex-shrink-0">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -418,7 +418,7 @@ return (
       </div>
 
       {/* Scrollable Main Content */}
-      <div className="flex-1 overflow-y-auto pb-safe">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-safe">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-8">
           {/* Property Overview */}
           <div className="bg-surface rounded-xl sm:rounded-2xl shadow-sm border border-line-soft overflow-hidden mb-6 sm:mb-8">
@@ -661,7 +661,7 @@ return (
       {isModal && (
         <button
           onClick={() => setShowAddTenant(true)}
-          className="fixed bottom-20 right-6 w-14 h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-full shadow-xl hover:shadow-2xl transition-all transform hover:scale-110 flex items-center justify-center z-40"
+          className="absolute bottom-4 right-4 sm:bottom-6 sm:right-6 z-20 w-14 h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-full shadow-xl hover:shadow-2xl transition-all transform hover:scale-110 flex items-center justify-center z-40"
         >
           <Plus className="w-6 h-6" />
         </button>
@@ -669,13 +669,20 @@ return (
 
       {/* Edit Property Modal */}
       {showEditModal && (
-        <div className="ui-sheet-backdrop">
-          <div className="bg-surface rounded-2xl shadow-2xl w-full max-w-md transform transition-all max-h-[90vh] overflow-y-auto">
-            <div className="p-6 border-b border-line-soft">
-              <h2 className="text-xl font-bold text-ink">Edit Property</h2>
+        <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit property">
+          <div className="ui-modal ui-modal-md">
+            <div className="ui-modal-header !items-center">
+              <h2 className="min-w-0 text-lg sm:text-xl font-bold text-ink">Edit Property</h2>
+              <button
+                onClick={() => setShowEditModal(false)}
+                aria-label="Close"
+                className="ui-modal-close !my-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             
-            <div className="p-6 space-y-4">
+            <div className="ui-modal-body space-y-4">
               <div>
                 <label className="block text-sm font-medium text-ink-soft mb-2">
                   Property Name *
@@ -764,7 +771,7 @@ return (
               </div>
             </div>
 
-            <div className="p-6 bg-surface-muted rounded-b-2xl flex gap-3">
+            <div className="ui-modal-footer !flex-row !gap-3 bg-surface-muted">
               <button
                 onClick={() => setShowEditModal(false)}
                 className="flex-1 px-4 py-3 text-ink-soft bg-surface border border-line rounded-xl hover:bg-surface-muted transition-all font-medium"
@@ -784,11 +791,11 @@ return (
 
       {/* Discard Dialog */}
       {showDiscardDialog && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-surface rounded-lg max-w-md w-full">
-            <div className="p-6">
+        <div className="ui-modal-backdrop z-[110]" role="alertdialog" aria-modal="true" aria-label="Close view?">
+          <div className="ui-modal ui-modal-sm">
+            <div className="ui-modal-body">
               <div className="flex items-center gap-3 mb-4">
-                <div className="w-10 h-10 bg-red-100 dark:bg-red-500/15 rounded-full flex items-center justify-center">
+                <div className="w-10 h-10 shrink-0 bg-red-100 dark:bg-red-500/15 rounded-full flex items-center justify-center">
                   <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400" />
                 </div>
                 <h3 className="text-lg font-semibold">Close View?</h3>

@@ -181,11 +181,13 @@ const Transcript: React.FC<TranscriptProps> = ({
   const showTranscriptShareOptions = (): Promise<{ method: 'whatsapp' | 'general'; phoneNumber?: string } | null> => {
     return new Promise((resolve) => {
       const options = document.createElement('div');
-      options.className = 'fixed inset-0 bg-black/50 flex items-center justify-center z-50';
+      options.className = 'ui-modal-backdrop z-[120]';
+      options.setAttribute('role', 'dialog');
+      options.setAttribute('aria-modal', 'true');
       options.innerHTML = `
-        <div class="bg-white rounded-xl p-6 max-w-md w-full mx-4">
+        <div class="ui-modal ui-modal-md"><div class="ui-modal-body">
           <h3 class="text-lg font-bold text-ink mb-4">Send Transcript to Landlord</h3>
-          <p class="text-gray-600 mb-6">Choose how to send the monthly remittance transcript to <strong>${transcript?.landlordName}</strong></p>
+          <p class="text-ink-muted mb-6">Choose how to send the monthly remittance transcript to <strong>${transcript?.landlordName}</strong></p>
           
           <div class="space-y-4">
             <!-- WhatsApp Option -->
@@ -197,7 +199,7 @@ const Transcript: React.FC<TranscriptProps> = ({
                     <div class="w-6 h-6 bg-green-500 rounded-full flex items-center justify-center">
                       <span class="text-white text-xs font-bold">W</span>
                     </div>
-                    <span class="font-medium text-gray-900">Send via WhatsApp</span>
+                    <span class="font-medium text-ink">Send via WhatsApp</span>
                   </div>
                   <input type="tel"
                          id="phoneInput"
@@ -218,9 +220,9 @@ const Transcript: React.FC<TranscriptProps> = ({
                     <div class="w-6 h-6 bg-blue-500 rounded-full flex items-center justify-center">
                       <span class="text-white text-xs">📤</span>
                     </div>
-                    <span class="font-medium text-gray-900">Share via Other Apps</span>
+                    <span class="font-medium text-ink">Share via Other Apps</span>
                   </div>
-                  <p class="text-xs text-gray-500">Email, SMS, or other messaging apps</p>
+                  <p class="text-xs text-ink-subtle">Email, SMS, or other messaging apps</p>
                 </div>
               </label>
             </div>
@@ -234,6 +236,7 @@ const Transcript: React.FC<TranscriptProps> = ({
               Send Transcript
             </button>
           </div>
+        </div>
         </div>
       `;
 
@@ -374,13 +377,15 @@ const Transcript: React.FC<TranscriptProps> = ({
 
   if (loading) {
     return (
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div className="bg-surface rounded-2xl p-8 max-w-md w-full mx-4">
+      <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-busy="true" aria-label="Loading">
+        <div className="ui-modal ui-modal-md">
+          <div className="ui-modal-body !p-6 sm:!p-8">
           <div className="animate-pulse">
             <div className="h-6 bg-track rounded mb-4"></div>
             <div className="h-4 bg-track rounded mb-2"></div>
             <div className="h-4 bg-track rounded mb-2"></div>
             <div className="h-4 bg-track rounded"></div>
+          </div>
           </div>
         </div>
       </div>
@@ -388,20 +393,20 @@ const Transcript: React.FC<TranscriptProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-surface rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
+    <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Monthly transcript">
+      <div className="ui-modal ui-modal-2xl ui-modal-tall">
         {/* Header */}
-        <div className="bg-gradient-to-r from-brand-600 to-indigo-700 text-white p-6 flex-shrink-0">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <FileText className="w-8 h-8" />
-              <div>
-                <h2 className="text-xl font-bold">Monthly Transcript</h2>
+        <div className="bg-gradient-to-r from-brand-600 to-indigo-700 text-white px-4 py-4 sm:px-6 sm:py-5 flex-shrink-0">
+          <div className="ui-modal-header-row">
+            <div className="flex min-w-0 items-center gap-3">
+              <FileText className="w-6 h-6 sm:w-8 sm:h-8 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-lg sm:text-xl font-bold">Monthly Transcript</h2>
                 <p className="text-blue-100 text-sm">Professional landlord remittance report</p>
               </div>
             </div>
             
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {/* Month Navigation */}
               <div className="flex items-center gap-1 bg-white/10 rounded-lg p-1">
                 <button
@@ -410,7 +415,7 @@ const Transcript: React.FC<TranscriptProps> = ({
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <span className="text-sm font-medium px-3 min-w-[120px] text-center">
+                <span className="text-sm font-medium px-3 min-w-[96px] sm:min-w-[120px] text-center">
                   {getMonthName(currentMonth)}
                 </span>
                 <button
@@ -423,7 +428,8 @@ const Transcript: React.FC<TranscriptProps> = ({
               
               <button
                 onClick={onClose}
-                className="p-2 hover:bg-white/20 rounded-lg transition-colors"
+                aria-label="Close"
+                className="ui-modal-close !m-0 text-white hover:bg-white/20"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -432,7 +438,7 @@ const Transcript: React.FC<TranscriptProps> = ({
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {error ? (
             <div className="p-8 text-center">
               <AlertCircle className="w-16 h-16 text-red-500 mx-auto mb-4" />
@@ -631,7 +637,7 @@ const Transcript: React.FC<TranscriptProps> = ({
 
         {/* Footer Actions */}
         {transcript && (
-          <div className="bg-surface-muted p-6 flex-shrink-0">
+          <div className="ui-modal-footer bg-surface-muted">
             <div className="flex flex-wrap gap-3 justify-end">
               <button
                 onClick={handlePreview}

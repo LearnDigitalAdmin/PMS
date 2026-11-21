@@ -144,22 +144,23 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-      <div className="bg-surface rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
+    <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Process payment">
+      <div className="ui-modal ui-modal-lg">
         {/* Header */}
-        <div className="sticky top-0 bg-surface border-b border-line px-6 py-4 flex items-center justify-between">
-          <h2 className="text-xl font-bold text-ink">Process Payment</h2>
+        <div className="ui-modal-header !items-center">
+          <h2 className="min-w-0 text-lg sm:text-xl font-bold text-ink">Process Payment</h2>
           <button
             onClick={onClose}
             disabled={loading}
-            className="text-ink-faint hover:text-ink-muted transition-colors disabled:opacity-50"
+            aria-label="Close"
+            className="ui-modal-close !my-0"
           >
             <X className="w-6 h-6" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-6">
+        <div className="ui-modal-body space-y-5 sm:space-y-6">
           {/* Invoice Details */}
           <div className="bg-blue-50 dark:bg-blue-500/10 rounded-lg p-4 space-y-2">
             <div className="flex justify-between text-sm">
@@ -385,6 +386,7 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
               </div>
 
               {/* Submit Button */}
+              <div className="ui-modal-footer-sticky">
               <button
                 type="submit"
                 disabled={loading || !phone || amount <= 0 || phoneError !== '' || amount > invoiceBalance}
@@ -399,6 +401,7 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
                   `Pay ${formatCurrency(fees.total)}`
                 )}
               </button>
+              </div>
             </form>
           )}
 

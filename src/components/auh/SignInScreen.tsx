@@ -292,24 +292,26 @@ const SignInScreen: React.FC<SignInScreenProps> = ({ onSwitchToSignUp }) => {
 
       {/* Password Reset Modal */}
       {showResetModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+        <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Reset password">
           <div 
-            className="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-md"
+            className="ui-modal ui-modal-md !bg-white !text-gray-900"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="flex justify-between items-center mb-6">
-              <h3 className="text-2xl font-bold text-gray-900">Reset Password</h3>
+            <div className="ui-modal-header !border-gray-200 !bg-white">
+              <h3 className="text-xl sm:text-2xl font-bold text-gray-900">Reset Password</h3>
               <button
                 onClick={handleCloseResetModal}
                 disabled={resetLoading}
-                className="text-gray-400 hover:text-gray-600 transition-colors disabled:opacity-50"
+                aria-label="Close"
+                className="ui-modal-close !text-gray-400 hover:!bg-gray-100 hover:!text-gray-600"
               >
                 <X className="w-6 h-6" />
               </button>
             </div>
 
             {/* Modal Content */}
+            <div className="ui-modal-body">
             <p className="text-gray-600 mb-6">
               Enter your email address and we'll send you a link to reset your password.
             </p>
@@ -351,7 +353,7 @@ const SignInScreen: React.FC<SignInScreenProps> = ({ onSwitchToSignUp }) => {
                 </div>
               </div>
 
-              <div className="flex space-x-4">
+              <div className="flex gap-3">
                 <button
                   type="button"
                   onClick={handleCloseResetModal}
@@ -376,6 +378,7 @@ const SignInScreen: React.FC<SignInScreenProps> = ({ onSwitchToSignUp }) => {
                 </button>
               </div>
             </form>
+            </div>
           </div>
         </div>
       )}

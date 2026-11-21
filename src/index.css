@@ -368,25 +368,179 @@
     @apply mt-1 text-sm text-ink-subtle lg:text-base;
   }
 
-  /* Modals: bottom sheet on phones, centred dialog from md up -------------- */
+  /* Modals ---------------------------------------------------------------
+     One system for every dialog: bottom sheet on phones (below sm), centred
+     dialog from sm up. Structure:
+       .ui-modal-backdrop > .ui-modal[.ui-modal-<size>]
+         > .ui-modal-header (+ .ui-modal-close)
+         > .ui-modal-body   (the only part that scrolls)
+         > .ui-modal-footer (or .ui-modal-footer-sticky inside the body)
+     The backdrop sits above the bottom nav / rail (z-100) and respects
+     notches and home indicators; the panel can never exceed the viewport. */
   .ui-modal-backdrop {
-    @apply fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 p-0 backdrop-blur-sm md:items-center md:p-6;
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgb(2 6 23 / 0.55);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
-  .ui-modal {
-    @apply w-full overflow-hidden rounded-t-3xl border border-line bg-surface text-ink shadow-pop md:rounded-3xl;
-    max-height: min(92dvh, 56rem);
+  @media (min-width: 640px) {
+    .ui-modal-backdrop {
+      align-items: center;
+      padding:
+        max(1rem, env(safe-area-inset-top, 0px))
+        max(1rem, env(safe-area-inset-right, 0px))
+        max(1rem, env(safe-area-inset-bottom, 0px))
+        max(1rem, env(safe-area-inset-left, 0px));
+    }
+  }
+  @media (min-width: 1024px) {
+    .ui-modal-backdrop { padding: 1.5rem; }
   }
 
-  /* Full-screen sheets: identical to the previous mobile look (below md),
-     centred dialogs / side-by-side page overlays from md up. ---------------- */
-  .ui-sheet-backdrop {
-    @apply fixed inset-x-0 top-0 bottom-17 z-50 flex flex-col bg-surface pb-5 md:bottom-0 md:items-center md:justify-center md:bg-slate-950/55 md:p-6 md:pb-6 md:backdrop-blur-sm;
+  .ui-modal {
+    --modal-w: 32rem;
+    --modal-pad-x: 1rem;
+    --modal-pad-y: 1rem;
+    --modal-pad-b: calc(1rem + env(safe-area-inset-bottom, 0px));
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: var(--modal-w);
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--c-line);
+    border-bottom-width: 0;
+    border-radius: 1.5rem 1.5rem 0 0;
+    background-color: var(--c-surface);
+    color: var(--c-ink);
+    box-shadow: var(--shadow-pop, 0 24px 60px -12px rgb(15 23 42 / 0.35));
+    max-height: calc(100vh - 0.5rem);
+    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 0.5rem);
   }
-  .ui-page-overlay {
-    @apply fixed inset-x-0 top-0 bottom-17 z-50 flex flex-col bg-surface pb-5 md:bottom-0 md:left-[var(--rail-width)] md:top-[var(--topbar-height)] md:pb-0 lg:left-[var(--nav-width)];
+  @media (min-width: 640px) {
+    .ui-modal {
+      --modal-pad-x: 1.5rem;
+      --modal-pad-y: 1.25rem;
+      --modal-pad-b: 1.25rem;
+      border-width: 1px;
+      border-radius: 1.5rem;
+      max-height: calc(100vh - 2rem);
+      max-height: calc(100dvh - 2rem);
+    }
   }
-  .ui-sheet-panel {
-    @apply md:w-full md:max-w-md md:rounded-3xl md:border md:border-line md:shadow-pop;
+  /* Sizes (all clamp to the viewport width through width:100%) */
+  .ui-modal-sm { --modal-w: 24rem; }
+  .ui-modal-md { --modal-w: 28rem; }
+  .ui-modal-lg { --modal-w: 32rem; }
+  .ui-modal-xl { --modal-w: 42rem; }
+  .ui-modal-2xl { --modal-w: 56rem; }
+  .ui-modal-3xl { --modal-w: 72rem; }
+  .ui-modal-4xl { --modal-w: 80rem; }
+  /* Content-heavy modals (embedded pages, sheets, dashboards) fill the available height */
+  .ui-modal-tall { height: calc(100vh - 0.5rem); height: calc(100dvh - env(safe-area-inset-top, 0px) - 0.5rem); }
+  @media (min-width: 640px) {
+    .ui-modal-tall { height: min(calc(100vh - 2rem), 56rem); height: min(calc(100dvh - 2rem), 56rem); }
+  }
+
+  .ui-modal-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.875rem var(--modal-pad-x);
+    border-bottom: 1px solid var(--c-line);
+    background-color: var(--c-surface);
+  }
+  .ui-modal-header > * { min-width: 0; }
+  .ui-modal-close {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    margin: -0.25rem -0.5rem -0.25rem 0;
+    border-radius: 9999px;
+    color: var(--c-ink-subtle);
+    transition: background-color 150ms, color 150ms;
+  }
+  .ui-modal-close:hover { background-color: var(--c-surface-sunken); }
+  .ui-modal-close:disabled { opacity: 0.5; }
+
+  .ui-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: var(--modal-pad-y) var(--modal-pad-x) var(--modal-pad-b);
+  }
+  /* Action row pinned to the bottom of the panel (outside the scroller) */
+  .ui-modal-footer {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column-reverse;
+    gap: 0.5rem;
+    padding: 0.75rem var(--modal-pad-x) calc(0.75rem + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--c-line);
+    background-color: var(--c-surface);
+  }
+  .ui-modal-footer > * { min-width: 0; }
+  @media (min-width: 640px) {
+    .ui-modal-footer {
+      flex-direction: row;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.75rem;
+      padding-bottom: 0.75rem;
+    }
+  }
+  /* Same, for an action row that lives at the end of a scrolling .ui-modal-body */
+  .ui-modal-footer-sticky {
+    position: sticky;
+    bottom: calc(var(--modal-pad-b) * -1);
+    z-index: 5;
+    margin: 1rem calc(var(--modal-pad-x) * -1) calc(var(--modal-pad-b) * -1);
+    padding: 0.75rem var(--modal-pad-x) calc(0.75rem + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--c-line);
+    background-color: var(--c-surface);
+  }
+  @media (min-width: 640px) {
+    .ui-modal-footer-sticky { padding-bottom: 0.75rem; }
+  }
+  /* Header rows that carry a title plus controls (month switchers etc.) wrap instead of overflowing */
+  .ui-modal-header-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    width: 100%;
+    min-width: 0;
+  }
+  /* Rounded-corner bottom-sheet drag handle (phones only) */
+  .ui-modal-handle { display: block; width: 2.5rem; height: 0.25rem; margin: 0.5rem auto 0; border-radius: 9999px; background-color: var(--c-line-strong); }
+  @media (min-width: 640px) { .ui-modal-handle { display: none; } }
+
+  /* Full-height embedded pages (invoice view/editor, property detail) rendered inside a .ui-modal */
+  .ui-modal-page {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    background-color: var(--c-surface);
   }
 
   /* Tables ------------------------------------------------------------------ */

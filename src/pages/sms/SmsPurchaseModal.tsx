@@ -76,17 +76,17 @@ const SmsPurchaseModal: React.FC<SmsPurchaseModalProps> = ({ isOpen, onClose, us
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[120] flex items-center justify-center p-4">
-      <div className="bg-surface rounded-2xl shadow-2xl max-w-md w-full mx-auto overflow-hidden">
-        <div className="bg-gradient-to-r from-emerald-600 to-teal-700 px-6 py-4 flex items-center justify-between">
-          <h3 className="text-lg font-bold text-white flex items-center">
+    <div className="ui-modal-backdrop z-[120]" role="dialog" aria-modal="true" aria-label="Buy SMS credits">
+      <div className="ui-modal ui-modal-md">
+        <div className="ui-modal-header !items-center border-transparent bg-gradient-to-r from-emerald-600 to-teal-700">
+          <h3 className="min-w-0 text-lg font-bold text-white flex items-center">
             <MessageSquare className="w-5 h-5 mr-2" />
             Buy SMS Credits
           </h3>
-          <button onClick={onClose} className="text-white/80 hover:text-white text-2xl leading-none">×</button>
+          <button onClick={onClose} aria-label="Close" className="ui-modal-close !my-0 text-2xl leading-none text-white/80 hover:bg-white/15 hover:text-white">×</button>
         </div>
 
-        <div className="p-6 space-y-5">
+        <div className="ui-modal-body space-y-5">
           <div>
             <label className="block text-sm font-semibold text-ink mb-2">SMS Credits</label>
             <input
@@ -129,6 +129,7 @@ const SmsPurchaseModal: React.FC<SmsPurchaseModalProps> = ({ isOpen, onClose, us
 
           {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 
+          <div className="ui-modal-footer-sticky">
           <button
             onClick={handlePurchase}
             disabled={isLoading || creditsNum < 10}
@@ -137,6 +138,7 @@ const SmsPurchaseModal: React.FC<SmsPurchaseModalProps> = ({ isOpen, onClose, us
             {isLoading ? <Loader className="w-5 h-5 animate-spin" /> : <CreditCard className="w-5 h-5" />}
             {isLoading ? 'Processing...' : `Pay KES ${estimatedCost.toLocaleString()} with M-Pesa`}
           </button>
+          </div>
         </div>
       </div>
     </div>

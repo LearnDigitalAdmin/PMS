@@ -104,17 +104,17 @@ const SendSmsModal: React.FC<SendSmsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[120] flex items-center justify-center p-4">
-      <div className="bg-surface rounded-2xl shadow-2xl max-w-lg w-full mx-auto overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="bg-gradient-to-r from-brand-600 to-indigo-700 px-6 py-4 flex items-center justify-between">
-          <h3 className="text-lg font-bold text-white flex items-center">
+    <div className="ui-modal-backdrop z-[120]" role="dialog" aria-modal="true" aria-label="Send SMS">
+      <div className="ui-modal ui-modal-lg">
+        <div className="ui-modal-header !items-center border-transparent bg-gradient-to-r from-brand-600 to-indigo-700">
+          <h3 className="min-w-0 text-lg font-bold text-white flex items-center">
             <MessageSquare className="w-5 h-5 mr-2" />
             Send SMS {recipients.length > 1 ? `(${validRecipients.length} tenants)` : ''}
           </h3>
-          <button onClick={onClose} className="text-white/80 hover:text-white text-2xl leading-none">×</button>
+          <button onClick={onClose} aria-label="Close" className="ui-modal-close !my-0 text-2xl leading-none text-white/80 hover:bg-white/15 hover:text-white">×</button>
         </div>
 
-        <div className="p-6 space-y-4 overflow-y-auto">
+        <div className="ui-modal-body space-y-4">
           <div className="flex items-center justify-between text-sm bg-surface-muted rounded-lg p-3 border border-line">
             <span className="flex items-center gap-2 text-ink-soft">
               <Users className="w-4 h-4" /> {validRecipients.length} recipient{validRecipients.length !== 1 ? 's' : ''}
@@ -173,7 +173,7 @@ const SendSmsModal: React.FC<SendSmsModalProps> = ({
           )}
         </div>
 
-        <div className="p-6 pt-0">
+        <div className="ui-modal-footer">
           <button
             onClick={handleSend}
             disabled={!canSend || isSending}

@@ -46,9 +46,9 @@ const ExitConfirmationDialog = ({ isOpen, onConfirm, onCancel }: {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center z-[9999] p-4">
-      <div className="bg-surface border border-line rounded-3xl shadow-pop max-w-sm w-full mx-4 animate-in fade-in duration-200">
-        <div className="p-6">
+    <div className="ui-modal-backdrop z-[9999]" role="dialog" aria-modal="true" aria-label="Exit application">
+      <div className="ui-modal ui-modal-sm">
+        <div className="ui-modal-body">
           <div className="flex items-center justify-center w-12 h-12 mx-auto mb-4 bg-red-100 dark:bg-red-900 rounded-full">
             <AlertCircle className="w-6 h-6 text-red-600 dark:text-red-400" />
           </div>

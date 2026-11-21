@@ -790,8 +790,8 @@ const Properties: React.FC<PropertyListProps> = ({
 
       {/* Property Detail Modal */}
       {showPropModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-surface rounded-lg w-full max-w-4xl max-h-[95vh] overflow-hidden">
+        <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Property details">
+          <div className="ui-modal ui-modal-2xl ui-modal-tall">
             <Property
               propertyId={propertyId}
               userId={currentUserId}
@@ -882,9 +882,9 @@ const Properties: React.FC<PropertyListProps> = ({
 
       {/* Delete Confirmation Modal */}
       {showDeleteModal && selectedProperty && (
-        <div className="ui-sheet-backdrop">
-          <div className="bg-surface rounded-2xl shadow-2xl w-full max-w-md">
-            <div className="p-6">
+        <div className="ui-modal-backdrop" role="alertdialog" aria-modal="true" aria-label="Delete property">
+          <div className="ui-modal ui-modal-sm">
+            <div className="ui-modal-body">
               <div className="w-12 h-12 bg-red-100 dark:bg-red-500/15 rounded-full flex items-center justify-center mx-auto mb-4">
                 <Trash2 className="w-6 h-6 text-red-600 dark:text-red-400" />
               </div>

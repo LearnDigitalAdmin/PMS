@@ -302,7 +302,7 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
 
   if (loading) {
     return (
-      <div className={isModal ? "ui-page-overlay" : "min-h-screen bg-surface-muted p-4"}>
+      <div className={isModal ? "ui-modal-page" : "min-h-screen bg-surface-muted p-4"}>
         <div className="animate-pulse p-6">
           <div className="bg-track rounded-xl p-6 shadow-sm mb-4">
             <div className="h-8 bg-line-strong rounded w-1/2 mb-4"></div>
@@ -319,7 +319,7 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
 
   if (!invoice) {
     return (
-      <div className={isModal ? "ui-page-overlay" : "min-h-screen bg-surface-muted flex items-center justify-center p-4"}>
+      <div className={isModal ? "ui-modal-page items-center justify-center p-4" : "min-h-screen bg-surface-muted flex items-center justify-center p-4"}>
         <div className="text-center">
           <AlertTriangle className="w-12 h-12 text-ink-faint mx-auto mb-4" />
           <h3 className="text-lg font-medium text-ink mb-2">Invoice not found</h3>
@@ -337,11 +337,11 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
 
   // Updated container classes for modal
     const containerClass = isModal 
-      ? "ui-page-overlay" 
+      ? "ui-modal-page" 
       : "min-h-screen bg-surface-muted";
       
     const contentClass = isModal 
-      ? "flex-1 overflow-y-auto pb-safe" 
+      ? "min-h-0 flex-1 overflow-y-auto overscroll-contain pb-safe" 
       : "";
   
     return (
@@ -620,9 +620,10 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
   
         {/* Payment Modal - Updated positioning */}
         {showPaymentModal && (
-          <div className="ui-sheet-backdrop">
-            <div className="bg-surface rounded-t-2xl w-full ui-sheet-panel p-6 space-y-4 max-h-[85vh] overflow-y-auto">
-              <div className="w-12 h-1 bg-line-strong rounded-full mx-auto mb-4"></div>
+          <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Record payment">
+            <div className="ui-modal ui-modal-md">
+              <div className="ui-modal-handle" />
+              <div className="ui-modal-body space-y-4">
               <h3 className="text-lg font-semibold text-center">Record Payment</h3>
               
               <div className="space-y-4">
@@ -691,7 +692,7 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
                 </div>
               </div>
               
-              <div className="flex space-x-3 pt-4">
+              <div className="ui-modal-footer-sticky flex gap-3">
                 <button
                   onClick={() => setShowPaymentModal(false)}
                   className="flex-1 bg-surface-sunken text-ink-soft py-3 px-4 rounded-lg font-medium hover:bg-track transition-colors"
@@ -706,14 +707,16 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
                   {processingPayment ? 'Processing...' : 'Record Payment'}
                 </button>
               </div>
+              </div>
             </div>
           </div>
         )}
   
         {/* Delete Modal - Updated positioning */}
         {showDeleteModal && (
-          <div className="ui-sheet-backdrop">
-            <div className="bg-surface rounded-2xl w-full max-w-sm p-6 space-y-4">
+          <div className="ui-modal-backdrop" role="alertdialog" aria-modal="true" aria-label="Delete invoice">
+            <div className="ui-modal ui-modal-sm">
+              <div className="ui-modal-body space-y-4">
               <div className="text-center">
                 <div className="w-12 h-12 bg-red-100 dark:bg-red-500/15 rounded-full flex items-center justify-center mx-auto mb-4">
                   <Trash2 className="w-6 h-6 text-red-600 dark:text-red-400" />
@@ -724,7 +727,7 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
                 </p>
               </div>
               
-              <div className="flex space-x-3">
+              <div className="flex gap-3">
                 <button
                   onClick={() => setShowDeleteModal(false)}
                   className="flex-1 bg-surface-sunken text-ink-soft py-2 px-4 rounded-lg font-medium hover:bg-track transition-colors"
@@ -738,15 +741,17 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
                   Delete
                 </button>
               </div>
+              </div>
             </div>
           </div>
         )}
   
         {/* Share Modal - Updated positioning */}
         {showShareModal && (
-          <div className="ui-sheet-backdrop">
-            <div className="bg-surface rounded-t-2xl w-full ui-sheet-panel p-6 space-y-4">
-              <div className="w-12 h-1 bg-line-strong rounded-full mx-auto mb-4"></div>
+          <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Share invoice">
+            <div className="ui-modal ui-modal-md">
+              <div className="ui-modal-handle" />
+              <div className="ui-modal-body space-y-4">
               <h3 className="text-lg font-semibold text-center">Share Invoice</h3>
               
               <div className="space-y-3">
@@ -783,6 +788,7 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
               >
                 Cancel
               </button>
+              </div>
             </div>
           </div>
         )}

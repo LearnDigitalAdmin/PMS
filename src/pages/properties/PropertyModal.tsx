@@ -65,21 +65,20 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
   };
 
   return (
-    <div className="ui-sheet-backdrop">
-      <div className="bg-surface rounded-2xl shadow-2xl w-full max-w-lg transform transition-all max-h-[90vh] overflow-y-auto">
-        <div className="p-6 border-b border-line-soft sticky top-0 bg-surface rounded-t-2xl">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xl font-bold text-ink">{title}</h2>
-            <button
-              onClick={onClose}
-              className="p-2 text-ink-faint hover:text-ink-muted hover:bg-surface-sunken rounded-lg transition-all"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+    <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="ui-modal ui-modal-lg">
+        <div className="ui-modal-header !items-center">
+          <h2 className="min-w-0 text-lg sm:text-xl font-bold text-ink">{title}</h2>
+          <button
+            onClick={onClose}
+            aria-label="Close"
+            className="ui-modal-close !my-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
         
-        <div className="p-6 space-y-4">
+        <div className="ui-modal-body space-y-4">
           {/* Company Selection */}
           {companies && companies.length > 0 && (
             <div>
@@ -280,7 +279,7 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
           </div>
         </div>
 
-        <div className="p-6 bg-surface-muted rounded-b-2xl flex gap-3 sticky bottom-0">
+        <div className="ui-modal-footer !flex-row !gap-3 bg-surface-muted">
           <button
             onClick={onClose}
             className="flex-1 px-4 py-3 text-ink-soft bg-surface border border-line rounded-xl hover:bg-surface-muted transition-all font-medium"

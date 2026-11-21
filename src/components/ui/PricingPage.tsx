@@ -129,12 +129,12 @@ const WebPaymentModal: React.FC<WebPaymentModalProps> = ({
   };
 
   return (
-  <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4">
-    <div className="bg-surface rounded-2xl shadow-2xl max-w-2xl w-full mx-auto max-h-[90vh] overflow-y-auto">
+  <div className="ui-modal-backdrop z-[110]" role="dialog" aria-modal="true" aria-label="Confirm subscription">
+    <div className="ui-modal ui-modal-xl">
       {/* Header */}
-      <div className={`${plan.headerColor} px-6 py-5 sticky top-0 z-10`}>
-        <div className="flex items-center justify-between">
-          <div>
+      <div className={`ui-modal-header ${plan.headerColor}`}>
+        <div className="flex w-full min-w-0 items-start justify-between gap-3">
+          <div className="min-w-0">
             <h3 className="text-xl font-bold text-ink flex items-center">
               <Crown className="w-6 h-6 mr-2 text-yellow-600 dark:text-yellow-400" />
               Confirm Subscription
@@ -145,7 +145,8 @@ const WebPaymentModal: React.FC<WebPaymentModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="text-ink-faint hover:text-ink-muted text-2xl font-bold w-8 h-8 flex items-center justify-center rounded-full hover:bg-surface/50 transition-colors"
+            aria-label="Close"
+            className="ui-modal-close text-2xl font-bold leading-none"
           >
             ×
           </button>
@@ -153,7 +154,7 @@ const WebPaymentModal: React.FC<WebPaymentModalProps> = ({
       </div>
 
       {/* Content */}
-      <div className="px-6 py-6 space-y-6">
+      <div className="ui-modal-body space-y-6">
         {/* Plan and Pricing Summary */}
         <div className="bg-gradient-to-br from-surface-muted to-surface-sunken rounded-xl p-6 border border-line">
           <div className="flex items-center justify-between">
@@ -264,7 +265,7 @@ const WebPaymentModal: React.FC<WebPaymentModalProps> = ({
         </div>
 
         {/* Action Buttons */}
-        <div className="space-y-3 pt-4 border-t border-line">
+        <div className="ui-modal-footer-sticky space-y-3">
           <button
             onClick={handlePurchase}
             disabled={isLoading || !phone}
@@ -327,11 +328,11 @@ const PurchaseConfirmationModal: React.FC<PurchaseConfirmationProps> = ({
   const discount = getAnnualDiscount();
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4">
-      <div className="bg-surface rounded-2xl shadow-2xl max-w-md w-full mx-4 overflow-hidden">
-        <div className={`${plan.headerColor} px-6 py-4`}>
-          <div className="flex items-center justify-between">
-            <div>
+    <div className="ui-modal-backdrop z-[110]" role="dialog" aria-modal="true" aria-label="Confirm purchase">
+      <div className="ui-modal ui-modal-md">
+        <div className={`ui-modal-header ${plan.headerColor}`}>
+          <div className="flex w-full min-w-0 items-start justify-between gap-3">
+            <div className="min-w-0">
               <h3 className="text-lg font-bold text-ink flex items-center">
                 <Crown className="w-5 h-5 mr-2 text-yellow-600 dark:text-yellow-400" />
                 Confirm Purchase
@@ -342,14 +343,15 @@ const PurchaseConfirmationModal: React.FC<PurchaseConfirmationProps> = ({
             </div>
             <button
               onClick={onClose}
-              className="text-ink-faint hover:text-ink-muted text-xl font-bold w-6 h-6 flex items-center justify-center"
+              aria-label="Close"
+              className="ui-modal-close text-2xl font-bold leading-none"
             >
               ×
             </button>
           </div>
         </div>
 
-        <div className="px-6 py-6">
+        <div className="ui-modal-body">
           <div className="mb-6">
             <div className="flex items-center justify-between mb-4">
               <div>
@@ -1051,11 +1053,11 @@ const PricingModal: React.FC<PricingModalProps> = ({
 
   return (
     <>
-      <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-        <div className="bg-surface rounded-2xl shadow-2xl max-w-6xl max-h-[95vh] overflow-hidden w-full">
-          <div className="bg-gradient-to-r from-purple-600 to-pink-600 text-white p-4 md:p-6">
-            <div className="flex items-center justify-between">
-              <div>
+      <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Choose a plan">
+        <div className="ui-modal ui-modal-3xl">
+          <div className="shrink-0 bg-gradient-to-r from-purple-600 to-pink-600 text-white p-4 md:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
                 <h2 className="text-xl md:text-2xl font-bold mb-2">Choose Your Perfect Plan</h2>
                 <p className="text-purple-100 text-sm">
                   {isWeb 
@@ -1067,7 +1069,7 @@ const PricingModal: React.FC<PricingModalProps> = ({
               {canDismiss && (
                 <button
                   onClick={() => onClose()}
-                  className="text-white hover:text-gray-200 text-2xl font-bold w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/20 transition-colors"
+                  aria-label="Close" className="ui-modal-close text-2xl font-bold leading-none text-white hover:bg-white/20"
                 >
                   ×
                 </button>
@@ -1091,7 +1093,7 @@ const PricingModal: React.FC<PricingModalProps> = ({
             </div>
           </div>
 
-          <div className="p-4 md:p-6 overflow-y-auto max-h-[calc(95vh-180px)]">
+          <div className="ui-modal-body">
             {loadingProducts && (
               <div className="flex items-center justify-center py-8">
                 <div className="flex items-center space-x-3">

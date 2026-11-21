@@ -407,13 +407,15 @@ const handleSave = async () => {
 
   if (loading) {
     return (
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div className="bg-surface rounded-2xl p-8 max-w-md w-full mx-4">
+      <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-busy="true" aria-label="Loading">
+        <div className="ui-modal ui-modal-md">
+          <div className="ui-modal-body !p-6 sm:!p-8">
           <div className="animate-pulse">
             <div className="h-6 bg-track rounded mb-4"></div>
             <div className="h-4 bg-track rounded mb-2"></div>
             <div className="h-4 bg-track rounded mb-2"></div>
             <div className="h-4 bg-track rounded"></div>
+          </div>
           </div>
         </div>
       </div>
@@ -421,22 +423,22 @@ const handleSave = async () => {
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-surface rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
+    <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Transcript editor">
+      <div className="ui-modal ui-modal-2xl ui-modal-tall">
         {/* Header */}
-        <div className="bg-gradient-to-r from-brand-600 to-indigo-700 text-white p-6 flex-shrink-0">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Edit3 className="w-8 h-8" />
-              <div>
-                <h2 className="text-xl font-bold">
+        <div className="bg-gradient-to-r from-brand-600 to-indigo-700 text-white px-4 py-4 sm:px-6 sm:py-5 flex-shrink-0">
+          <div className="ui-modal-header-row">
+            <div className="flex min-w-0 items-center gap-3">
+              <Edit3 className="w-6 h-6 sm:w-8 sm:h-8 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-lg sm:text-xl font-bold">
                   {transcript ? 'Edit Transcript' : 'Create Transcript'}
                 </h2>
                 <p className="text-purple-100 text-sm">Configure landlord remittance details</p>
               </div>
             </div>
             
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {/* Month Navigation */}
               <div className="flex items-center gap-1 bg-white/10 rounded-lg p-1">
                 <button
@@ -445,7 +447,7 @@ const handleSave = async () => {
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <span className="text-sm font-medium px-3 min-w-[120px] text-center">
+                <span className="text-sm font-medium px-3 min-w-[96px] sm:min-w-[120px] text-center">
                   {getMonthName(currentMonth)}
                 </span>
                 <button
@@ -458,7 +460,8 @@ const handleSave = async () => {
               
               <button
                 onClick={onClose}
-                className="p-2 hover:bg-white/20 rounded-lg transition-colors"
+                aria-label="Close"
+                className="ui-modal-close !m-0 text-white hover:bg-white/20"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -467,7 +470,7 @@ const handleSave = async () => {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-8 space-y-8">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-8 space-y-6 sm:space-y-8">
           {/* General Error */}
           {errors.general && (
             <div className="bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/25 rounded-lg p-4 flex items-center gap-3">
@@ -817,7 +820,7 @@ const handleSave = async () => {
         </div>
 
         {/* Footer */}
-        <div className="bg-surface-muted p-6 flex-shrink-0">
+        <div className="ui-modal-footer bg-surface-muted">
           <div className="flex flex-wrap gap-3 justify-end">
             <button
               onClick={onClose}
