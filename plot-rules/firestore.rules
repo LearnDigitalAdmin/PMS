@@ -476,6 +476,35 @@ service cloud.firestore {
     match /desk_incentives/{id}  { allow read, write: if false; }
 
     // -------------------------------------------------------------------------
+    // Samuhia Perks (loyalty). SERVER-ONLY: every read and write goes through the
+    // perks_op / perks_me callables (PAY functions). No client touches these, so
+    // a customer can never read another customer's balance or write points.
+    // -------------------------------------------------------------------------
+    match /perks_settings/{id} { allow read, write: if false; }
+    match /perks_customers/{id} { allow read, write: if false; }
+    match /perks_codes/{id} { allow read, write: if false; }
+    match /perks_tx/{id} { allow read, write: if false; }
+    match /perks_ledger/{id} { allow read, write: if false; }
+    match /perks_referrals/{id} { allow read, write: if false; }
+    match /perks_redemptions/{id} { allow read, write: if false; }
+    match /perks_vouchers/{id} { allow read, write: if false; }
+    match /perks_campaigns/{id} { allow read, write: if false; }
+    match /perks_templates/{id} { allow read, write: if false; }
+    match /perks_smsLog/{id} { allow read, write: if false; }
+    match /perks_audit/{id} { allow read, write: if false; }
+    match /perks_consentLog/{id} { allow read, write: if false; }
+    match /perks_config/{id} { allow read, write: if false; }
+
+    // -------------------------------------------------------------------------
+    // Shared HostPinnacle delivery tracking (PAY functions: sms module). SERVER-ONLY.
+    // sms_dispatch = one row per accepted send (no message body), sms_dlr_inbox = raw
+    // webhook payloads (auto-expire), sms_dlr_events = idempotency keys.
+    // -------------------------------------------------------------------------
+    match /sms_dispatch/{id}   { allow read, write: if false; }
+    match /sms_dlr_inbox/{id}  { allow read, write: if false; }
+    match /sms_dlr_events/{id} { allow read, write: if false; }
+
+    // -------------------------------------------------------------------------
     // SERVER-ONLY collections (Admin SDK). No client in CYBER / PMS / PAY reads
     // or writes these, so they are explicitly closed. This also documents what
     // exists. (They would be denied by default anyway.)

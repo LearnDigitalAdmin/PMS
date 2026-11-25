@@ -1,0 +1,73 @@
+diff --git a/firestore.indexes.json b/firestore.indexes.json
+index a927f03..4525877 100644
+--- a/firestore.indexes.json
++++ b/firestore.indexes.json
+@@ -1,5 +1,37 @@
+ {
+   "indexes": [
++    {
++      "collectionGroup": "perks_tx",
++      "queryScope": "COLLECTION",
++      "fields": [
++        { "fieldPath": "customerId", "order": "ASCENDING" },
++        { "fieldPath": "createdAt", "order": "DESCENDING" }
++      ]
++    },
++    {
++      "collectionGroup": "perks_ledger",
++      "queryScope": "COLLECTION",
++      "fields": [
++        { "fieldPath": "customerId", "order": "ASCENDING" },
++        { "fieldPath": "createdAt", "order": "DESCENDING" }
++      ]
++    },
++    {
++      "collectionGroup": "perks_smsLog",
++      "queryScope": "COLLECTION",
++      "fields": [
++        { "fieldPath": "customerId", "order": "ASCENDING" },
++        { "fieldPath": "createdAt", "order": "DESCENDING" }
++      ]
++    },
++    {
++      "collectionGroup": "perks_vouchers",
++      "queryScope": "COLLECTION",
++      "fields": [
++        { "fieldPath": "customerId", "order": "ASCENDING" },
++        { "fieldPath": "createdAt", "order": "DESCENDING" }
++      ]
++    },
+     {
+       "collectionGroup": "invoices",
+       "queryScope": "COLLECTION_GROUP",
+diff --git a/plot-rules/firestore.rules b/plot-rules/firestore.rules
+index 966f307..f7bc9da 100644
+--- a/plot-rules/firestore.rules
++++ b/plot-rules/firestore.rules
+@@ -475,6 +475,26 @@ service cloud.firestore {
+     match /desk_accruals/{id}    { allow read, write: if false; }
+     match /desk_incentives/{id}  { allow read, write: if false; }
+ 
++    // -------------------------------------------------------------------------
++    // Samuhia Perks (loyalty). SERVER-ONLY: every read and write goes through the
++    // perks_op / perks_me callables (PAY functions). No client touches these, so
++    // a customer can never read another customer's balance or write points.
++    // -------------------------------------------------------------------------
++    match /perks_settings/{id} { allow read, write: if false; }
++    match /perks_customers/{id} { allow read, write: if false; }
++    match /perks_codes/{id} { allow read, write: if false; }
++    match /perks_tx/{id} { allow read, write: if false; }
++    match /perks_ledger/{id} { allow read, write: if false; }
++    match /perks_referrals/{id} { allow read, write: if false; }
++    match /perks_redemptions/{id} { allow read, write: if false; }
++    match /perks_vouchers/{id} { allow read, write: if false; }
++    match /perks_campaigns/{id} { allow read, write: if false; }
++    match /perks_templates/{id} { allow read, write: if false; }
++    match /perks_smsLog/{id} { allow read, write: if false; }
++    match /perks_audit/{id} { allow read, write: if false; }
++    match /perks_consentLog/{id} { allow read, write: if false; }
++    match /perks_config/{id} { allow read, write: if false; }
++
+     // -------------------------------------------------------------------------
+     // SERVER-ONLY collections (Admin SDK). No client in CYBER / PMS / PAY reads
+     // or writes these, so they are explicitly closed. This also documents what

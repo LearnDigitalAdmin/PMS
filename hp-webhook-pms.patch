@@ -1,0 +1,38 @@
+diff --git a/firestore.indexes.json b/firestore.indexes.json
+index 4525877..561c04e 100644
+--- a/firestore.indexes.json
++++ b/firestore.indexes.json
+@@ -1,5 +1,13 @@
+ {
+   "indexes": [
++    {
++      "collectionGroup": "sms_dispatch",
++      "queryScope": "COLLECTION",
++      "fields": [
++        { "fieldPath": "mobile", "order": "ASCENDING" },
++        { "fieldPath": "createdAt", "order": "DESCENDING" }
++      ]
++    },
+     {
+       "collectionGroup": "perks_tx",
+       "queryScope": "COLLECTION",
+diff --git a/plot-rules/firestore.rules b/plot-rules/firestore.rules
+index f7bc9da..edb6a31 100644
+--- a/plot-rules/firestore.rules
++++ b/plot-rules/firestore.rules
+@@ -495,6 +495,15 @@ service cloud.firestore {
+     match /perks_consentLog/{id} { allow read, write: if false; }
+     match /perks_config/{id} { allow read, write: if false; }
+ 
++    // -------------------------------------------------------------------------
++    // Shared HostPinnacle delivery tracking (PAY functions: sms module). SERVER-ONLY.
++    // sms_dispatch = one row per accepted send (no message body), sms_dlr_inbox = raw
++    // webhook payloads (auto-expire), sms_dlr_events = idempotency keys.
++    // -------------------------------------------------------------------------
++    match /sms_dispatch/{id}   { allow read, write: if false; }
++    match /sms_dlr_inbox/{id}  { allow read, write: if false; }
++    match /sms_dlr_events/{id} { allow read, write: if false; }
++
+     // -------------------------------------------------------------------------
+     // SERVER-ONLY collections (Admin SDK). No client in CYBER / PMS / PAY reads
+     // or writes these, so they are explicitly closed. This also documents what
