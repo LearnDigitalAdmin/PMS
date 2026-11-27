@@ -9,7 +9,8 @@ import { formatDate, formatKES } from '../../utils/FormatUtils';
 import PricingModal from './PricingPage';
 
 /** Purchasable tiers, lowest to highest. Mirrors PURCHASABLE_PLANS in the Cloud Function. */
-export const PLAN_ORDER = ['starter', 'solo', 'business', 'pro', 'enterprise'] as const;
+// Starter is retired: it is not sold or renewed any more (existing accounts keep it until it ends).
+export const PLAN_ORDER = ['solo', 'business', 'pro', 'enterprise'] as const;
 const PLAN_LABEL: Record<string, string> = {
   starter: 'Starter',
   solo: 'Solo',

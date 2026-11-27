@@ -81,30 +81,24 @@ export class DatabaseMaintenance {
         throw new Error('Database not initialized');
       }
 
-      const retentionMonths = 18; // Keep 1.5 years of data
+      // Financial records (invoices, payments, expenses, the platform-payment ledger, transcripts) are NEVER pruned here: the
+      // agent's accounts, tax and the landlords' statements need years of history (KRA expects at least 5), and the cloud
+      // copy would just bring them back. Only derived caches are cleaned.
+      const retentionMonths = 18;
       const cutoffDate = new Date();
       cutoffDate.setMonth(cutoffDate.getMonth() - retentionMonths);
       const cutoffMonth = cutoffDate.toISOString().slice(0, 7); // YYYY-MM format
 
       const cleanupQueries = [
-        // Archive old invoices (older than 18 months)
-        { query: `DELETE FROM invoices WHERE billing_month < ?`, params: [cutoffMonth] },
-        
-        // Clean old payment records
-        { query: `DELETE FROM payments WHERE payment_date < ?`, params: [cutoffDate.toISOString().split('T')[0]] },
-        
-        // Archive old business expenses
-        { query: `DELETE FROM business_expenses WHERE month < ?`, params: [cutoffMonth] },
-        
         // Clean stale cache entries
         { query: `DELETE FROM monthly_business_summaries WHERE month < ? AND is_stale = 1`, params: [cutoffMonth] },
-        
-        // Archive old KPI history (keep last 2 years for trends)
+
+        // Archive old KPI history (derived data)
         { query: `DELETE FROM agent_kpi_history WHERE month < ?`, params: [cutoffMonth] },
-        
-        // Clean old rent record sheets
+
+        // Clean old rent record sheets (derived: regenerated from invoices on demand)
         { query: `DELETE FROM rent_record_sheets WHERE billing_month < ?`, params: [cutoffMonth] },
-        
+
         // Remove orphaned transcript items
         { query: `DELETE FROM transcript_items WHERE property_id NOT IN (SELECT id FROM properties)`, params: [] }
       ];
@@ -427,6 +421,80 @@ export class Tables {
         FOREIGN KEY (property_id) REFERENCES properties(id) ON DELETE CASCADE
       )`,
 
+      // ---- Accounting v2 (see src/services/accounting) ----
+      // Ledger of rent paid THROUGH THE PLATFORM, one row per Paystack reference, rebuilt from the `transactions` documents
+      // PAY writes. It carries the real fees of each payment so commission, collection cost and landlord payout are exact.
+      // No foreign keys on purpose: a ledger row must outlive a deleted invoice or tenant.
+      `CREATE TABLE IF NOT EXISTS system_payments (
+        reference TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        invoice_id INTEGER NOT NULL,
+        property_id INTEGER,
+        tenant_id INTEGER,
+        billing_month TEXT,
+        amount REAL NOT NULL,
+        tenant_fee REAL NOT NULL DEFAULT 0,
+        paystack_estimate REAL NOT NULL DEFAULT 0,
+        landlord_paystack_fee REAL NOT NULL DEFAULT 0,
+        platform_pct REAL NOT NULL DEFAULT 0,
+        platform_fee REAL NOT NULL DEFAULT 0,
+        collection_cost REAL NOT NULL DEFAULT 0,
+        net_payout REAL NOT NULL DEFAULT 0,
+        paystack_fee_actual REAL,
+        tier TEXT,
+        fee_version INTEGER NOT NULL DEFAULT 1,
+        estimated INTEGER NOT NULL DEFAULT 0,
+        paid_at TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`,
+
+      // What this account holder paid Samuhia for the app itself (plan + SMS), fetched from the server; an expense in the P&L.
+      `CREATE TABLE IF NOT EXISTS platform_charges (
+        reference TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('subscription', 'sms')),
+        amount REAL NOT NULL,
+        paid_at TEXT NOT NULL,
+        plan_id TEXT,
+        plan_name TEXT,
+        period_months INTEGER NOT NULL DEFAULT 1,
+        tokens INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`,
+
+      // Income that does not come from managed rent: consulting, own rentals, sales commissions, interest... `uid` is the
+      // cross-device key (the integer id is per device), `deleted` a tombstone so a delete reaches the other devices.
+      `CREATE TABLE IF NOT EXISTS external_incomes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uid TEXT NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL,
+        property_id INTEGER,
+        month TEXT NOT NULL,
+        income_date TEXT,
+        source TEXT NOT NULL,
+        description TEXT NOT NULL,
+        amount REAL NOT NULL CHECK (amount > 0),
+        notes TEXT,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`,
+
+      // Changes made on this device that have not reached the cloud yet (online-first: a change is pushed immediately when
+      // online, and queued here only when it cannot be). One row per entity, so repeated edits collapse into one push.
+      `CREATE TABLE IF NOT EXISTS sync_outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL,
+        property_id INTEGER,
+        payload TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        rev INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (kind, key)
+      )`,
+
       // Agent Commission Summary Cache
       `CREATE TABLE IF NOT EXISTS agent_commission_summaries (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -605,6 +673,11 @@ export class Tables {
       'CREATE INDEX IF NOT EXISTS idx_record_entries_payment_status ON rent_record_entries(payment_status)',
 
       'CREATE INDEX IF NOT EXISTS idx_business_expenses_user_month ON business_expenses(user_id, month)',
+      'CREATE INDEX IF NOT EXISTS idx_system_payments_invoice ON system_payments(invoice_id)',
+      'CREATE INDEX IF NOT EXISTS idx_system_payments_property_month ON system_payments(property_id, billing_month)',
+      'CREATE INDEX IF NOT EXISTS idx_system_payments_user_paid ON system_payments(user_id, paid_at)',
+      'CREATE INDEX IF NOT EXISTS idx_platform_charges_user_paid ON platform_charges(user_id, paid_at)',
+      'CREATE INDEX IF NOT EXISTS idx_external_incomes_user_month ON external_incomes(user_id, month)',
       'CREATE INDEX IF NOT EXISTS idx_business_expenses_property_month ON business_expenses(property_id, month)',
       'CREATE INDEX IF NOT EXISTS idx_business_expenses_category ON business_expenses(category)',
       'CREATE INDEX IF NOT EXISTS idx_business_expenses_recurring ON business_expenses(is_recurring)',
@@ -750,7 +823,27 @@ export class Tables {
         { query: `ALTER TABLE units ADD COLUMN status TEXT DEFAULT 'vacant'`, column: 'status' },
         // NEW: Add archival flags
         { query: `ALTER TABLE monthly_transcripts ADD COLUMN is_archived INTEGER DEFAULT 0`, column: 'is_archived' },
-        { query: `ALTER TABLE rent_record_sheets ADD COLUMN is_archived INTEGER DEFAULT 0`, column: 'is_archived' }
+        { query: `ALTER TABLE rent_record_sheets ADD COLUMN is_archived INTEGER DEFAULT 0`, column: 'is_archived' },
+        // Accounting v2: the transcript stores the whole rent accounting of its month (all from src/services/accounting)
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN include_bills INTEGER DEFAULT 1`, column: 'include_bills' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN rent_collected REAL DEFAULT 0`, column: 'rent_collected' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN bills_collected REAL DEFAULT 0`, column: 'bills_collected' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN system_collected REAL DEFAULT 0`, column: 'system_collected' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN direct_collected REAL DEFAULT 0`, column: 'direct_collected' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN collection_cost REAL DEFAULT 0`, column: 'collection_cost' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN net_commission REAL DEFAULT 0`, column: 'net_commission' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN agent_fees REAL DEFAULT 0`, column: 'agent_fees' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN outstanding_rent REAL DEFAULT 0`, column: 'outstanding_rent' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN accounting_version INTEGER DEFAULT 1`, column: 'accounting_version' },
+        { query: `ALTER TABLE monthly_transcripts ADD COLUMN finalized_at TEXT`, column: 'finalized_at' },
+        // 'auto' lines are rebuilt from the invoices on every generation; 'manual' lines are the agent's and are never touched.
+        { query: `ALTER TABLE transcript_items ADD COLUMN source TEXT DEFAULT 'manual'`, column: 'source' },
+        { query: `ALTER TABLE transcript_items ADD COLUMN retained_by_agent INTEGER DEFAULT 0`, column: 'retained_by_agent' },
+        { query: `ALTER TABLE properties ADD COLUMN include_bills_default INTEGER DEFAULT 1`, column: 'include_bills_default' },
+        // Business expenses sync across devices like everything else
+        { query: `ALTER TABLE business_expenses ADD COLUMN uid TEXT`, column: 'uid' },
+        { query: `ALTER TABLE business_expenses ADD COLUMN deleted INTEGER DEFAULT 0`, column: 'deleted' },
+        { query: `ALTER TABLE business_expenses ADD COLUMN ends_month TEXT`, column: 'ends_month' }
       ];
 
       // Only run an ALTER when the column is really missing, so a normal start
@@ -774,6 +867,25 @@ export class Tables {
         } catch (error) {
           console.warn(`Migration skipped (${migration.column}):`, error);
         }
+      }
+
+      // Accounting v2 backfills. All idempotent.
+      try {
+        await database.db.run(`UPDATE business_expenses SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL OR uid = ''`);
+        await database.db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_business_expenses_uid ON business_expenses(uid)');
+        // Lines the old generator wrote (rent, water, power, commission, arrears) are now rebuilt from the invoices each time.
+        // Run once: afterwards a manual line named like an old auto line must stay manual.
+        if (!localStorage.getItem('acct_v2_items_migrated')) {
+          await database.db.run(
+            `UPDATE transcript_items SET source = 'auto'
+              WHERE type IN ('rent', 'water', 'power')
+                 OR description LIKE 'Agent Commission%'
+                 OR description IN ('Outstanding Arrears', 'Other Charges', 'Collectable Rent')`
+          );
+          localStorage.setItem('acct_v2_items_migrated', '1');
+        }
+      } catch (error) {
+        console.warn('Accounting v2 backfill skipped:', error);
       }
 
       // Unit indexes (after the columns exist) and one-off backfill of units from tenants' free-text unit numbers.

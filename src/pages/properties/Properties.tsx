@@ -36,6 +36,8 @@ import Sheet from './Sheet';
 import TranscriptEditor from './TranscriptEditor';
 import { useAuth } from '../../components/auh/AuthWrapper';
 import SendSmsModal from '../sms/SendSmsModal';
+import PropertyEconomics from './PropertyEconomics';
+import TranscriptPanel from './TranscriptPanel';
 
 interface PropertyProps {
   propertyId: number;
@@ -81,6 +83,24 @@ const Property: React.FC<PropertyProps> = ({
   const [formErrors, setFormErrors] = useState<Partial<PropertyFormData>>({});
 
   // New state for report modals
+  type PropertyTab = 'overview' | 'units' | 'tenants' | 'economics' | 'transcript';
+  const TABS: Array<{ id: PropertyTab; label: string }> = [
+    { id: 'overview', label: 'Overview' }, { id: 'units', label: 'Units' }, { id: 'tenants', label: 'Tenants' },
+    { id: 'economics', label: 'Economics' }, { id: 'transcript', label: 'Transcript' },
+  ];
+  const [activeTab, setActiveTab] = useState<PropertyTab>(() => {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('property_tab') : null;
+    return TABS.some((t) => t.id === saved) ? (saved as PropertyTab) : 'overview';
+  });
+  const chooseTab = (tab: PropertyTab) => { setActiveTab(tab); try { localStorage.setItem('property_tab', tab); } catch { /* storage unavailable */ } };
+  const onTabKey = (e: React.KeyboardEvent, index: number) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length;
+    chooseTab(TABS[next].id);
+    document.getElementById(`property-tab-${TABS[next].id}`)?.focus();
+  };
+  const [transcriptRefresh, setTranscriptRefresh] = useState(0);
   const [showTranscript, setShowTranscript] = useState(false);
   const [showSheet, setShowSheet] = useState(false);
   const [showTranscriptEditor, setShowTranscriptEditor] = useState(false);
@@ -248,6 +268,7 @@ const Property: React.FC<PropertyProps> = ({
     // Refresh data when transcript is saved
     loadPropertyData();
     setShowTranscriptEditor(false);
+    setTranscriptRefresh((n) => n + 1);
   };
 
   if (loading || !property) {
@@ -509,6 +530,24 @@ return (
             </div>
           </div>
 
+          {/* Section tabs: one section at a time instead of one long scroll */}
+          <div className="sticky top-14 sm:top-16 z-10 -mx-4 sm:mx-0 mb-4 sm:mb-6 bg-surface-muted/95 backdrop-blur px-4 sm:px-0 py-2">
+            <div role="tablist" aria-label="Property sections" className="flex gap-1 overflow-x-auto rounded-xl border border-line bg-surface p-1 no-scrollbar">
+              {TABS.map((t, i) => (
+                <button
+                  key={t.id} id={`property-tab-${t.id}`} role="tab" type="button"
+                  aria-selected={activeTab === t.id} aria-controls={`property-panel-${t.id}`} tabIndex={activeTab === t.id ? 0 : -1}
+                  onClick={() => chooseTab(t.id)} onKeyDown={(e) => onTabKey(e, i)}
+                  className={`shrink-0 flex-1 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${activeTab === t.id ? 'bg-brand-600 text-white shadow-sm' : 'text-ink-muted hover:bg-surface-muted'}`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {activeTab === 'overview' && (
+          <div role="tabpanel" id="property-panel-overview" aria-labelledby="property-tab-overview">
           {/* Monthly Overview */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 lg:gap-8 mb-6 sm:mb-8">
             {/* Current Month Stats */}
@@ -641,19 +680,42 @@ return (
             </div>
           </div>
 
-          {/* Units */}
-          <div className="mb-6">
-            <PropertyUnits propertyId={propertyId} refreshKey={property.tenants} />
           </div>
+          )}
 
-          {/* Tenants List Section */}
-          <div className="mb-6">
-            <TenantsList
-              propertyId={propertyId}
-              userId={userId}
-              onTenantAdded={loadPropertyData}
-            />
-          </div>
+          {activeTab === 'units' && (
+            <div role="tabpanel" id="property-panel-units" aria-labelledby="property-tab-units" className="mb-6">
+              <PropertyUnits propertyId={propertyId} refreshKey={property.tenants} />
+            </div>
+          )}
+
+          {activeTab === 'tenants' && (
+            <div role="tabpanel" id="property-panel-tenants" aria-labelledby="property-tab-tenants" className="mb-6">
+              <TenantsList
+                propertyId={propertyId}
+                userId={userId}
+                onTenantAdded={loadPropertyData}
+              />
+            </div>
+          )}
+
+          {activeTab === 'economics' && (
+            <div role="tabpanel" id="property-panel-economics" aria-labelledby="property-tab-economics" className="mb-6">
+              <PropertyEconomics
+                propertyId={propertyId} userId={userId} month={selectedMonth} onMonthChange={setSelectedMonth}
+                refreshKey={property.tenants} onOpenTranscript={() => chooseTab('transcript')}
+              />
+            </div>
+          )}
+
+          {activeTab === 'transcript' && (
+            <div role="tabpanel" id="property-panel-transcript" aria-labelledby="property-tab-transcript" className="mb-6">
+              <TranscriptPanel
+                propertyId={propertyId} userId={userId} month={selectedMonth} onMonthChange={setSelectedMonth}
+                refreshKey={transcriptRefresh} onOpenViewer={() => setShowTranscript(true)} onCustomize={() => setShowTranscriptEditor(true)}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -842,7 +904,7 @@ return (
         <Transcript
           propertyId={propertyId}
           selectedMonth={selectedMonth}
-          onClose={() => setShowTranscript(false)}
+          onClose={() => { setShowTranscript(false); setTranscriptRefresh((n) => n + 1); }}
         />
       )}
 

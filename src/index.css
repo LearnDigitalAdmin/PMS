@@ -586,3 +586,7 @@
     margin: 0 !important;
   }
 }
+
+/* Horizontal tab strips (property sections) scroll without a visible bar. */
+.no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }

@@ -2,6 +2,7 @@
 import React from 'react';
 import { Check, Cloud, CloudOff } from 'lucide-react';
 import { MARKETING_TIERS, TRIAL_OFFER } from './marketingContent';
+import RentTransactionFees from '../ui/RentTransactionFees';
 
 interface PricingSectionProps {
   onGetStarted: () => void;
@@ -69,6 +70,10 @@ const PricingSection: React.FC<PricingSectionProps> = ({ onGetStarted }) => {
               </button>
             </div>
           ))}
+        </div>
+
+        <div className="mt-10">
+          <RentTransactionFees tone="marketing" />
         </div>
 
         <p className="text-center text-blue-100/50 text-xs mt-8 max-w-2xl mx-auto">

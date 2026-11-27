@@ -27,10 +27,15 @@ import {
   summariesService, 
   type AgentBusinessSummary, 
   type BusinessExpense, 
+  type ExternalIncomeInput,
   type ProfitLossStatement,
 //   type BalanceSheet,
   type AgentKPIs
 } from '../../services/database/SummariesService';
+
+import { PropertiesTab, IncomeTab, CostsTab } from './AgentAccountsTabs';
+import { buildReportCsv } from '../../services/accounting/exportCsv';
+import { saveTextFile } from '../../services/accounting/saveFile';
 
 interface SummariesModalProps {
   isOpen: boolean;
@@ -62,6 +67,7 @@ const ExpenseModal: React.FC<ExpenseModalProps> = ({
     amount: expense?.amount || 0,
     category: expense?.category || 'office',
     isRecurring: expense?.isRecurring || false,
+    endsMonth: expense?.endsMonth || '',
     notes: expense?.notes || ''
   });
 
@@ -88,6 +94,7 @@ const ExpenseModal: React.FC<ExpenseModalProps> = ({
         amount: expense.amount,
         category: expense.category,
         isRecurring: expense.isRecurring,
+        endsMonth: expense.endsMonth || '',
         notes: expense.notes || ''
       });
     }
@@ -227,9 +234,21 @@ const ExpenseModal: React.FC<ExpenseModalProps> = ({
               className="rounded border-line-strong text-blue-600 dark:text-blue-400 shadow-sm focus:border-blue-300 dark:focus:border-blue-500/40 focus:ring focus:ring-blue-200 focus:ring-opacity-50"
             />
             <label htmlFor="recurring" className="ml-2 text-sm text-ink-soft">
-              Recurring monthly expense
+              Repeats every month
             </label>
           </div>
+          {formData.isRecurring && (
+            <div>
+              <label className="block text-sm font-medium text-ink-soft mb-2" htmlFor="ends-month">Stop repeating after (optional)</label>
+              <input
+                id="ends-month" type="month" value={formData.endsMonth}
+                min={selectedMonth}
+                onChange={(e) => setFormData({ ...formData, endsMonth: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-line-strong rounded-lg bg-surface"
+              />
+              <p className="text-xs text-ink-subtle mt-1">It counts in every month from {selectedMonth} until this month. Leave empty to keep it going.</p>
+            </div>
+          )}
 
           <div>
             <label className="block text-sm font-medium text-ink-soft mb-2">
@@ -278,7 +297,7 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
   const [expenses, setExpenses] = useState<BusinessExpense[]>([]);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState<'summary' | 'pl' | 'balance' | 'kpis'>('summary');
+  const [activeTab, setActiveTab] = useState<'summary' | 'properties' | 'income' | 'costs' | 'pl' | 'balance' | 'kpis'>('summary');
   
   // Filters
   const [selectedMonth, setSelectedMonth] = useState(() => {
@@ -360,11 +379,37 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
     }
   };
 
-  const handleDownloadPDF = () => {
-    if (reportRef.current) {
-      window.print();
+  const handleIncomeAdd = async (input: ExternalIncomeInput) => { await summariesService.addExternalIncome(userId, input); await loadAllData(); };
+  const handleIncomeEdit = async (id: number, input: ExternalIncomeInput) => { await summariesService.updateExternalIncome(id, input); await loadAllData(); };
+  const handleIncomeDelete = async (id: number) => { await summariesService.deleteExternalIncome(id); await loadAllData(); };
+
+  /** A real report file for the accountant: the P&L, per-property commission and costs, other income and expenses. */
+  const handleDownloadCsv = async () => {
+    if (!summary || !plStatement) return;
+    try {
+      const csv = buildReportCsv({
+        month: selectedMonth, generatedOn: new Date().toISOString().slice(0, 10),
+        commissionGross: summary.totalCommissionRevenue, agentFees: summary.totalAgentFees, externalIncome: summary.totalExternalIncome,
+        totalRevenue: summary.totalGrossRevenue, collectionCosts: summary.totalCollectionCosts, grossProfit: plStatement.grossProfit,
+        operatingExpenses: summary.totalBusinessExpenses, netIncome: summary.netIncome,
+        properties: summary.commissionBreakdown.map((r) => ({
+          name: r.propertyName, commissionRatePct: r.commissionRate, rentBilled: r.rentBilled, rentCollected: r.grossRentCollected, billsCollected: r.billsCollected,
+          systemCollected: r.systemCollected, directCollected: r.directCollected, commission: r.commissionAmount, collectionCost: r.collectionCost,
+          netCommission: r.netCommission, agentFees: r.agentFees, owedToLandlord: r.owedToLandlord, outstandingRent: r.outstandingRent, includeBills: r.includeBills,
+        })),
+        income: [
+          ...summary.otherIncomeBreakdown.map((i) => ({ source: i.source, description: i.description ?? "", propertyName: i.propertyName, amount: i.amount })),
+        ],
+        expenses: [
+          ...expenses.map((e) => ({ category: e.category, description: e.description, amount: e.amount, repeats: e.isRecurring })),
+          ...summary.platformCosts.items.map((i) => ({ category: i.kind === 'sms' ? 'sms credits' : 'plot yangu plan', description: i.label, amount: i.amount, repeats: false })),
+        ],
+      });
+      await saveTextFile(`agent-report-${selectedMonth}.csv`, csv);
+    } catch (error) {
+      console.error('Report export failed:', error);
+      window.alert('Could not save the report. Please try again.');
     }
-    alert('PDF download functionality will be implemented soon. Contact us for feature requests.');
   };
 
   const formatCurrency = (amount: number) => formatKES(amount);
@@ -455,6 +500,9 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
           <div className="flex space-x-1 mt-4 overflow-x-auto pb-1">
             {[
               { id: 'summary', label: 'Business Summary', icon: BarChart3 },
+              { id: 'properties', label: 'Properties & Settlement', icon: Building2 },
+              { id: 'income', label: 'Other Income', icon: Banknote },
+              { id: 'costs', label: 'Fees & App Costs', icon: Receipt },
               { id: 'pl', label: 'P&L Statement', icon: Calculator },
               //{ id: 'balance', label: 'Balance Sheet', icon: BookOpen },
               { id: 'kpis', label: 'KPIs', icon: Target }
@@ -770,6 +818,13 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
                 </div>
               )}
 
+              {activeTab === 'properties' && summary && <PropertiesTab summary={summary} />}
+              {activeTab === 'income' && summary && (
+                <IncomeTab summary={summary} month={selectedMonth} properties={properties.map((p: any) => ({ id: p.id, name: p.name }))}
+                  onAdd={handleIncomeAdd} onEdit={handleIncomeEdit} onDelete={handleIncomeDelete} />
+              )}
+              {activeTab === 'costs' && summary && <CostsTab summary={summary} userId={userId} />}
+
               {activeTab === 'pl' && plStatement && (
                 <div className="space-y-6">
                   <div className="bg-surface rounded-xl border border-line shadow-sm">
@@ -787,12 +842,16 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
                         <h4 className="text-lg font-semibold text-green-800 dark:text-green-300 mb-4">Revenue</h4>
                         <div className="space-y-3">
                           <div className="flex justify-between">
-                            <span className="text-ink-soft">Commission Income:</span>
+                            <span className="text-ink-soft">Commission earned (on rent collected):</span>
                             <span className="font-medium text-green-700 dark:text-green-300">{formatCurrency(plStatement.revenue.commissionIncome)}</span>
                           </div>
                           <div className="flex justify-between">
-                            <span className="text-ink-soft">Other Income:</span>
-                            <span className="font-medium text-green-700 dark:text-green-300">{formatCurrency(plStatement.revenue.otherIncome)}</span>
+                            <span className="text-ink-soft">Agent fees charged to landlords:</span>
+                            <span className="font-medium text-green-700 dark:text-green-300">{formatCurrency(plStatement.revenue.agentFees)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-ink-soft">Other (external) income:</span>
+                            <span className="font-medium text-green-700 dark:text-green-300">{formatCurrency(plStatement.revenue.externalIncome)}</span>
                           </div>
                           <div className="flex justify-between border-t border-green-200 dark:border-green-500/25 pt-3 text-lg">
                             <span className="font-bold text-green-800 dark:text-green-300">Total Revenue:</span>
@@ -801,10 +860,32 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
                         </div>
                       </div>
 
+                      {/* Cost of revenue: what it costs to collect the rent through the platform */}
+                      <div className="bg-amber-50 dark:bg-amber-500/10 rounded-lg p-6 border border-amber-100 dark:border-amber-500/25">
+                        <h4 className="text-lg font-semibold text-amber-800 dark:text-amber-300 mb-1">Cost of collecting rent</h4>
+                        <p className="text-xs text-ink-muted mb-4">Transaction and platform fees on rent paid through the system. Taken from your commission, never from the landlord's rent.</p>
+                        <div className="flex justify-between">
+                          <span className="text-ink-soft">Transaction & platform fees:</span>
+                          <span className="font-medium text-amber-700 dark:text-amber-300">{formatCurrency(plStatement.costOfRevenue.collectionCosts)}</span>
+                        </div>
+                        <div className="flex justify-between border-t border-amber-200 dark:border-amber-500/25 pt-3 mt-4 text-lg">
+                          <span className="font-bold text-amber-800 dark:text-amber-300">Gross profit:</span>
+                          <span className="font-bold text-amber-800 dark:text-amber-300">{formatCurrency(plStatement.grossProfit)}</span>
+                        </div>
+                      </div>
+
                       {/* Operating Expenses Section */}
                       <div className="bg-red-50 dark:bg-red-500/10 rounded-lg p-6 border border-red-100 dark:border-red-500/25">
                         <h4 className="text-lg font-semibold text-red-800 dark:text-red-300 mb-4">Operating Expenses</h4>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3">
+                          <div className="flex justify-between">
+                            <span className="text-ink-soft">Plot Yangu plan:</span>
+                            <span className="font-medium text-red-700 dark:text-red-300">{formatCurrency(plStatement.operatingExpenses.platformSubscription)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-ink-soft">SMS credits:</span>
+                            <span className="font-medium text-red-700 dark:text-red-300">{formatCurrency(plStatement.operatingExpenses.platformSms)}</span>
+                          </div>
                           <div className="flex justify-between">
                             <span className="text-ink-soft">Office & Admin:</span>
                             <span className="font-medium text-red-700 dark:text-red-300">{formatCurrency(plStatement.operatingExpenses.officeAdmin)}</span>
@@ -1016,11 +1097,11 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
                 Refresh Data
               </button>
               <button
-                onClick={handleDownloadPDF}
+                onClick={handleDownloadCsv}
                 className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors flex items-center"
               >
                 <Download className="w-4 h-4 mr-2" />
-                Export PDF
+                Export report (CSV)
               </button>
             </div>
           </div>

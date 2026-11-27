@@ -1,5 +1,7 @@
 // ReportsDatabase.tsx - Professional Transcripts and Rent Record Sheets Manager
 import { database, type Property } from './Database';
+import { syncCoordinator } from '../sync/SyncCoordinator';
+import { accountingService, type PropertyMonthView } from './AccountingService';
 
 // ==================== TYPE INTERFACES ====================
 
@@ -12,6 +14,10 @@ export interface TranscriptItem {
   category?: string;
   isDeductible: boolean; // If true, reduces landlord payment
   sortOrder: number;
+  /** 'auto' lines (rent, bills, commission) are rebuilt from the invoices; 'manual' lines are the agent's own. */
+  source?: 'auto' | 'manual';
+  /** For a manual deduction: true = the agent's own fee (agent income), false = paid to a third party for the landlord. */
+  retainedByAgent?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -37,6 +43,21 @@ export interface MonthlyTranscript {
   acknowledgedDate?: string;
   createdAt: string;
   updatedAt: string;
+  // ---- accounting v2: everything below comes from src/services/accounting ----
+  /** false for a virtual row (a month with invoices but no transcript generated yet); id is then 0 */
+  isGenerated?: boolean;
+  includeBills?: boolean;
+  rentCollected?: number;
+  billsCollected?: number;
+  systemCollected?: number;
+  directCollected?: number;
+  /** The agent's cost of collecting platform payments. Private to the agent: never shown to or sent to the landlord. */
+  collectionCost?: number;
+  netCommission?: number;
+  agentFees?: number;
+  outstandingRent?: number;
+  accountingVersion?: number;
+  finalizedAt?: string;
 }
 
 export interface RentRecordSheet {
@@ -91,6 +112,8 @@ export interface TranscriptItemInput {
   type: "rent" | "water" | "power" | "deductible" | "expense" | "custom";
   category?: string;
   isDeductible: boolean;
+  /** Deductions only: the agent's own fee (true) or a cost passed on to a third party (false/undefined). */
+  retainedByAgent?: boolean;
   sortOrder?: number;
   billingMonth: string;
 }
@@ -101,13 +124,47 @@ export interface MonthlyTranscriptInput {
   landlordName: string;
   landlordContact?: string;
   notes?: string;
+  /** The agent's complete set of manual lines (replaces the stored ones). Omit to keep them. */
   customItems?: TranscriptItemInput[];
+  /** Add the bills collected to what the landlord receives. Omit to keep the saved choice. */
+  includeBills?: boolean;
+}
+
+export interface ManualItemInput {
+  description: string;
+  amount: number;
+  isDeductible: boolean;
+  retainedByAgent?: boolean;
+  category?: string;
+}
+
+export interface GenerateTranscriptOptions {
+  includeBills?: boolean;
+  landlordName?: string;
+  landlordContact?: string;
+  notes?: string;
+  manualItems?: ManualItemInput[];
+  /** Rebuild even though it is finalized/sent (used by re-open only). */
+  force?: boolean;
+}
+
+export interface BulkTranscriptResult {
+  generated: number;
+  skippedLocked: number;
+  noInvoices: number;
+  failed: number;
+  totalPayable: number;
+  results: Array<{ propertyId: number; name: string; outcome: 'generated' | 'locked' | 'no_invoices' | 'failed'; netPayable?: number; error?: string }>;
 }
 
 // Extended interfaces with related data| 'expense' 
 export interface TranscriptWithDetails extends MonthlyTranscript {
   property: Property;
   items: TranscriptItem[];
+  /** The live accounting of the month (what is true now), beside the stored statement. */
+  accounting?: PropertyMonthView;
+  /** The stored statement no longer matches what was collected (a payment arrived, or the bills choice changed). */
+  isStale?: boolean;
   tenantSummary: {
     totalTenants: number;
     activeTenants: number;
@@ -147,682 +204,252 @@ export interface ReportGenerationOptions {
 
 export class ReportsDatabase {
 
-  // ==================== DYNAMIC TRANSCRIPT GENERATION ====================
-  // Transcripts are now generated dynamically from live data, like rent record sheets
+  // ==================== TRANSCRIPT CORE (accounting v2) ====================
+  // A transcript is the statement a landlord receives for one property-month. It is keyed by (property, month) — never by a
+  // positional id — and every number in it comes from the accounting engine (src/services/accounting), through
+  // accountingService. Lines are of two kinds:
+  //   source 'auto'   — rent, bills, commission: rebuilt from the invoices on every generation, never edited by hand;
+  //   source 'manual' — the agent's own agreed costs and credits: stored, never touched by regeneration.
+  // A draft is regenerated freely. Once finalized or sent it is a frozen record of what the landlord was told; new payments
+  // after that are reported as `isStale` and only change it if the agent re-opens it.
 
-  async generateMonthlyTranscript(input: MonthlyTranscriptInput, userId: number): Promise<TranscriptWithDetails> {
-    try {
-      console.log(`[Transcript] Starting dynamic generation for property ${input.propertyId}, month ${input.billingMonth}`);
-      
-      // Get property and validate access
-      const property = await database.getPropertyById(input.propertyId);
-      if (!property) {
-        console.error(`[Transcript] Property ${input.propertyId} not found`);
-        throw new Error('Property not found');
-      }
+  private static readonly SORT = { rent: 10, water: 20, power: 30, other: 40, credit: 100, commission: 500, agreed: 600 };
 
-      if (property.isRestricted) {
-        console.error(`[Transcript] Property ${input.propertyId} is restricted`);
-        throw new Error('Cannot generate transcript for restricted property');
-      }
-
-      console.log(`[Transcript] Property found: ${property.name}`);
-
-      // ALWAYS generate from live data - no database persistence for main transcript
-      const transcript = await this.generateDynamicTranscript(input, userId, property);
-      
-      // SPECIAL: Save a summary transcript for SummariesService compatibility
-      await this.saveSummaryTranscript(transcript, input, userId);
-      
-      console.log(`[Transcript] Successfully generated dynamic transcript with ${transcript.items.length} items`);
-      
-      return transcript;
-    } catch (error) {
-      console.error('[Transcript] Error generating monthly transcript:', error);
-      throw error;
-    }
+  private async getTranscriptRow(propertyId: number, billingMonth: string): Promise<MonthlyTranscript | null> {
+    return this.getSummaryTranscript(propertyId, billingMonth);
   }
 
-  private async generateDynamicTranscript(
-    input: MonthlyTranscriptInput,
-    userId: number,
-    property: any
-  ): Promise<TranscriptWithDetails> {
-    console.log(`[Transcript] Generating dynamic transcript from live data`);
-    
-    // Get fresh invoice data
-    const invoiceData = await this.getCurrentInvoiceData(input.propertyId, input.billingMonth);
-    const { 
-      grossRentCollected, 
-      totalOtherCharges,
-      invoices 
-    } = invoiceData;
-
-    // Calculate commission
-    const agentCommission = grossRentCollected * (property.agentCommissionRate / 100);
-
-    // Clear and rebuild items for this month
-    await this.rebuildTranscriptItemsForMonth(input.propertyId, input.billingMonth, invoiceData, property, input.customItems);
-
-    // Get fresh items
-    const items = await this.getTranscriptItemsByMonth(input.propertyId, input.billingMonth);
-
-    // Calculate totals from items
-    let totalDeductibles = 0;
-    let totalIncome = 0;
-    let totalWaterCharges = 0;
-    let totalPowerCharges = 0;
-
-    for (const item of items) {
-      if (item.isDeductible) {
-        totalDeductibles += item.amount;
-      } else {
-        // Every income line counts: rent, other charges, utilities remitted to the landlord, custom income.
-        totalIncome += item.amount;
-      }
-      if (item.type === 'water') {
-        totalWaterCharges += item.amount;
-      } else if (item.type === 'power') {
-        totalPowerCharges += item.amount;
-      }
-    }
-
-    // Net = income lines minus deduction lines. This is the same rule updateSummaryTranscriptTotals applies after an edit,
-    // so the number never changes just because a transcript was opened and saved again (and Landlord Watch reads the same one).
-    const netAmountToLandlord = totalIncome - totalDeductibles;
-
-    // Create dynamic transcript
-    const transcript: MonthlyTranscript = {
-      id: 0, // Dynamic - no DB persistence for main transcript
-      propertyId: input.propertyId,
-      billingMonth: input.billingMonth,
-      landlordName: input.landlordName,
-      landlordContact: input.landlordContact || '',
-      agentCommissionRate: property.agentCommissionRate,
-      grossRentCollected,
-      totalWaterCharges,
-      totalPowerCharges,
-      totalOtherCharges,
-      totalDeductibles,
-      agentCommission,
-      netAmountToLandlord,
-      status: 'draft',
-      notes: input.notes || '',
-      generatedBy: userId,
-      sentDate: undefined,
-      acknowledgedDate: undefined,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    // Generate tenant summary
-    const tenantSummary = {
-      totalTenants: invoices.length,
-      activeTenants: invoices.filter((inv: any) => inv.isPaid || inv.amountPaid > 0).length,
-      paidInvoices: invoices.filter((inv: any) => inv.isPaid).length,
-      unpaidInvoices: invoices.filter((inv: any) => !inv.isPaid).length
-    };
-
-    console.log(`[Transcript] Dynamic transcript generated - Net: ${netAmountToLandlord}, Items: ${items.length}`);
-
+  /** The transcript of a month, with its stored lines and the live accounting beside it. Null when none was generated yet. */
+  async getTranscriptForMonth(propertyId: number, billingMonth: string): Promise<TranscriptWithDetails | null> {
+    const row = await this.getTranscriptRow(propertyId, billingMonth);
+    if (!row) return null;
+    const property = await database.getPropertyById(propertyId);
+    if (!property) return null;
+    const live = await accountingService.getPropertyMonth(propertyId, billingMonth);
+    if (!live) return null;
+    const items = await this.getTranscriptItemsByMonth(propertyId, billingMonth);
+    const cents = (n: number | undefined) => Math.round((n || 0) * 100);
+    // A transcript sent before accounting v2 is a historical record made under the old rules: it is left alone, not flagged.
+    // A legacy DRAFT is flagged so one click rebuilds it under the new rules.
+    const legacy = (row.accountingVersion ?? 1) < 2;
+    const isStale = legacy
+      ? row.status === 'draft'
+      : cents(row.netAmountToLandlord) !== cents(live.statement.netPayable) ||
+        cents(row.rentCollected) !== cents(live.totals.rentCollected) ||
+        cents(row.collectionCost) !== cents(live.agent.collectionCost) ||
+        Boolean(row.includeBills) !== live.includeBills;
     return {
-      ...transcript,
-      property,
-      items,
-      tenantSummary
+      ...row, property, items, isGenerated: true, accounting: live, isStale,
+      tenantSummary: this.tenantSummaryOf(live),
     };
   }
 
-  private async saveSummaryTranscript(transcript: TranscriptWithDetails, input: MonthlyTranscriptInput, userId: number): Promise<void> {
-    console.log(`[Transcript] Saving summary transcript for SummariesService compatibility`);
-    
-    try {
-      // Check if summary transcript exists
-      const existingQuery = `
-        SELECT id FROM monthly_transcripts 
-        WHERE property_id = ? AND billing_month = ?
-      `;
-      const existingResult = await database.db!.query(existingQuery, [input.propertyId, input.billingMonth]);
+  private tenantSummaryOf(view: PropertyMonthView) {
+    return {
+      totalTenants: view.invoices.length,
+      activeTenants: view.invoices.filter((i) => i.paid > 0).length,
+      paidInvoices: view.invoices.filter((i) => i.status === 'paid').length,
+      unpaidInvoices: view.invoices.filter((i) => i.status !== 'paid').length,
+    };
+  }
 
-      if (existingResult.values && existingResult.values.length > 0) {
-        // Update existing summary transcript
-        const transcriptId = existingResult.values[0].id;
-        console.log(`[Transcript] Updating existing summary transcript ${transcriptId}`);
-        
-        const updateQuery = `
-          UPDATE monthly_transcripts SET
-            landlord_name = ?,
-            landlord_contact = ?,
-            agent_commission_rate = ?,
-            gross_rent_collected = ?,
-            total_water_charges = ?,
-            total_power_charges = ?,
-            total_other_charges = ?,
-            total_deductibles = ?,
-            agent_commission = ?,
-            net_amount_to_landlord = ?,
-            notes = ?,
-            updated_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `;
-        
-        await database.db!.run(updateQuery, [
-          transcript.landlordName,
-          transcript.landlordContact,
-          transcript.agentCommissionRate,
-          transcript.grossRentCollected,
-          transcript.totalWaterCharges,
-          transcript.totalPowerCharges,
-          transcript.totalOtherCharges,
-          transcript.totalDeductibles,
-          transcript.agentCommission,
-          transcript.netAmountToLandlord,
-          transcript.notes,
-          transcriptId
-        ]);
-      } else {
-        // Create new summary transcript
-        console.log(`[Transcript] Creating new summary transcript`);
-        
-        const insertQuery = `
-          INSERT INTO monthly_transcripts (
-            property_id, billing_month, landlord_name, landlord_contact,
-            agent_commission_rate, gross_rent_collected, total_water_charges,
-            total_power_charges, total_other_charges, total_deductibles,
-            agent_commission, net_amount_to_landlord, notes, generated_by, status
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')
-        `;
+  /**
+   * Build (or rebuild) the transcript of one property-month. This is the ONE-CLICK path: with no options it uses the saved
+   * settings (bills on/off, the agent's manual lines, landlord name) and just recomputes from what was collected.
+   * Pass `manualItems` to replace the agent's own lines, `includeBills` to change the bills choice.
+   */
+  async generateTranscript(propertyId: number, billingMonth: string, userId: number, opts: GenerateTranscriptOptions = {}): Promise<TranscriptWithDetails> {
+    const property = await database.getPropertyById(propertyId);
+    if (!property) throw new Error('Property not found');
+    if (property.isRestricted) throw new Error('Cannot generate a transcript for a restricted property');
 
-        await database.db!.run(insertQuery, [
-          input.propertyId,
-          input.billingMonth,
-          transcript.landlordName,
-          transcript.landlordContact,
-          transcript.agentCommissionRate,
-          transcript.grossRentCollected,
-          transcript.totalWaterCharges,
-          transcript.totalPowerCharges,
-          transcript.totalOtherCharges,
-          transcript.totalDeductibles,
-          transcript.agentCommission,
-          transcript.netAmountToLandlord,
-          transcript.notes,
-          userId
-        ]);
+    const existing = await this.getTranscriptRow(propertyId, billingMonth);
+    if (existing && existing.status !== 'draft' && !opts.force) {
+      throw new Error(`This transcript is ${existing.status}. Re-open it to change it.`);
+    }
+
+    if (opts.manualItems) await this.replaceManualItems(propertyId, billingMonth, opts.manualItems);
+
+    const includeBills = opts.includeBills ?? (existing ? Boolean(existing.includeBills) : await this.propertyIncludeBillsDefault(propertyId));
+    const view = await accountingService.getPropertyMonth(propertyId, billingMonth, { includeBills });
+    if (!view) throw new Error('Property not found');
+
+    await this.writeAutoLines(propertyId, billingMonth, view);
+    await this.writeTranscriptRow(propertyId, billingMonth, userId, view, {
+      landlordName: opts.landlordName ?? existing?.landlordName ?? 'Property Owner',
+      landlordContact: opts.landlordContact ?? existing?.landlordContact ?? '',
+      notes: opts.notes ?? existing?.notes ?? '',
+    });
+    this.pushTranscriptLive(property.userId, propertyId, billingMonth);
+
+    const saved = await this.getTranscriptForMonth(propertyId, billingMonth);
+    if (!saved) throw new Error('Transcript could not be saved');
+    return saved;
+  }
+
+  /** Compatibility entry point used by the editor: `customItems` are the agent's complete set of manual lines. */
+  async generateMonthlyTranscript(input: MonthlyTranscriptInput, userId: number): Promise<TranscriptWithDetails> {
+    return this.generateTranscript(input.propertyId, input.billingMonth, userId, {
+      landlordName: input.landlordName,
+      landlordContact: input.landlordContact,
+      notes: input.notes,
+      includeBills: input.includeBills,
+      manualItems: input.customItems?.map((i) => ({
+        description: i.description, amount: i.amount, isDeductible: i.isDeductible, retainedByAgent: i.retainedByAgent, category: i.category,
+      })),
+    });
+  }
+
+  /** One click for the whole portfolio: every property with invoices that month and a draft (or no) transcript. */
+  async generateAllForMonth(userId: number, billingMonth: string): Promise<BulkTranscriptResult> {
+    const out: BulkTranscriptResult = { generated: 0, skippedLocked: 0, noInvoices: 0, failed: 0, totalPayable: 0, results: [] };
+    const props = await database.db!.query('SELECT id, name FROM properties WHERE user_id = ? AND is_restricted = 0 ORDER BY name', [userId]);
+    for (const p of props.values || []) {
+      const propertyId = Number(p.id); const name = String(p.name);
+      try {
+        if (!(await this.isDynamicTranscriptAvailable(propertyId, billingMonth))) { out.noInvoices++; out.results.push({ propertyId, name, outcome: 'no_invoices' }); continue; }
+        const existing = await this.getTranscriptRow(propertyId, billingMonth);
+        if (existing && existing.status !== 'draft') { out.skippedLocked++; out.results.push({ propertyId, name, outcome: 'locked' }); continue; }
+        const t = await this.generateTranscript(propertyId, billingMonth, userId);
+        out.generated++; out.totalPayable = Math.round((out.totalPayable + t.netAmountToLandlord) * 100) / 100;
+        out.results.push({ propertyId, name, outcome: 'generated', netPayable: t.netAmountToLandlord });
+      } catch (error) {
+        out.failed++; out.results.push({ propertyId, name, outcome: 'failed', error: error instanceof Error ? error.message : String(error) });
       }
-    } catch (error) {
-      console.warn('[Transcript] Error saving summary transcript (non-critical):', error);
     }
+    return out;
   }
 
-  private async rebuildTranscriptItemsForMonth(
-  propertyId: number,
-  billingMonth: string,
-  invoiceData: any,
-  property: any, 
-  customItems?: TranscriptItemInput[]
-): Promise<void> {
-  console.log(`[Transcript] Rebuilding items for property ${propertyId}, month ${billingMonth}`);
-  
-  const { 
-    grossRentCollected, 
-    invoiceWaterCharges, 
-    invoicePowerCharges, 
-    totalOtherCharges,
-    totalArrears 
-  } = invoiceData;
-
-  let sortOrder = 1;
-  const agentCommission = grossRentCollected * (property.agentCommissionRate / 100);
-
-  // Helper function to update or create an item
-  const updateOrCreateItem = async (
-    description: string,
-    amount: number,
-    type: 'rent' | 'water' | 'power' | 'deductible' | 'expense' | 'custom',
-    isDeductible: boolean,
-    category?: string
-  ) => {
-    // Check if item already exists
-    const existingQuery = `
-      SELECT id FROM transcript_items 
-      WHERE property_id = ? AND billing_month = ? AND description = ?
-    `;
-    const existingResult = await database.db!.query(existingQuery, [propertyId, billingMonth, description]);
-
-    if (existingResult.values && existingResult.values.length > 0) {
-      // Update existing item
-      const itemId = existingResult.values[0].id;
-      const updateQuery = `
-        UPDATE transcript_items 
-        SET amount = ?, type = ?, category = ?, is_deductible = ?, sort_order = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `;
-      await database.db!.run(updateQuery, [amount, type, category || '', isDeductible ? 1 : 0, sortOrder, itemId]);
-    } else {
-      // Create new item
-      await this.addTranscriptItemForMonth({
-        propertyId,
-        description,
-        amount,
-        type,
-        category,
-        isDeductible,
-        sortOrder,
-        billingMonth
-      });
+  /** Refresh the numbers, then lock the statement. What the landlord is sent is exactly what was computed here. */
+  async finalizeTranscriptForMonth(propertyId: number, billingMonth: string, userId: number): Promise<TranscriptWithDetails> {
+    const existing = await this.getTranscriptRow(propertyId, billingMonth);
+    if (existing && existing.status !== 'draft') {
+      const t = await this.getTranscriptForMonth(propertyId, billingMonth);
+      if (t) return t;
     }
-    sortOrder++;
-  };
-
-  // Update or create rent collected item (always income)
-  if (grossRentCollected > 0) {
-    await updateOrCreateItem('Collectable Rent', grossRentCollected, 'rent', false);
-  }
-
-  // Update or create other charges if any
-  if (totalOtherCharges > 0) {
-    await updateOrCreateItem('Other Charges', totalOtherCharges, 'custom', false);
-  }
-
-  // Update or create commission deduction (always deductible)
-  if (agentCommission > 0) {
-    await updateOrCreateItem(
-      `Agent Commission (${property.agentCommissionRate}%)`, 
-      agentCommission, 
-      'deductible', 
-      true
-    );
-  }
-
-  // Update or create arrears as deduction if any
-  if (totalArrears > 0) {
-    await updateOrCreateItem(
-      'Outstanding Arrears', 
-      totalArrears, 
-      'deductible', 
-      true, 
-      'Deductions'
-    );
-  } else {
-    // If no arrears, remove the item if it exists
+    await this.generateTranscript(propertyId, billingMonth, userId);
     await database.db!.run(
-      'DELETE FROM transcript_items WHERE property_id = ? AND billing_month = ? AND description = ?',
-      [propertyId, billingMonth, 'Outstanding Arrears']
+      `UPDATE monthly_transcripts SET status = 'finalized', finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE property_id = ? AND billing_month = ? AND status = 'draft'`,
+      [propertyId, billingMonth]
     );
+    const property = await database.getPropertyById(propertyId);
+    if (property) this.pushTranscriptLive(property.userId, propertyId, billingMonth);
+    return (await this.getTranscriptForMonth(propertyId, billingMonth))!;
   }
 
-  // Process custom items or use defaults
-  if (customItems && customItems.length > 0) {
-    const waterItem = customItems.find(item => item.type === 'water');
-    const powerItem = customItems.find(item => item.type === 'power');
+  /** Re-open a finalized/sent transcript as a draft so new payments can be included. The landlord is told when it is sent again. */
+  async reopenTranscript(propertyId: number, billingMonth: string, userId: number): Promise<TranscriptWithDetails> {
+    await database.db!.run(
+      `UPDATE monthly_transcripts
+          SET status = 'draft', finalized_at = NULL, sent_date = NULL, acknowledged_date = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE property_id = ? AND billing_month = ?`,
+      [propertyId, billingMonth]
+    );
+    return this.generateTranscript(propertyId, billingMonth, userId);
+  }
 
-    // Add default water if not overridden by custom
-    if (!waterItem && invoiceWaterCharges > 0) {
-      await updateOrCreateItem('Water Charges', invoiceWaterCharges, 'water', false, 'Utilities');
-    }
+  // ---- persistence helpers ----
 
-    // Add default power if not overridden by custom
-    if (!powerItem && invoicePowerCharges > 0) {
-      await updateOrCreateItem('Power Charges', invoicePowerCharges, 'power', false, 'Utilities');
-    }
+  private async propertyIncludeBillsDefault(propertyId: number): Promise<boolean> {
+    const r = await database.db!.query('SELECT COALESCE(include_bills_default, 1) AS v FROM properties WHERE id = ?', [propertyId]);
+    return Number(r.values?.[0]?.v ?? 1) === 1;
+  }
 
-    // Process all custom items
-    for (const item of customItems) {
-      await updateOrCreateItem(
-        item.description,
-        item.amount,
-        item.type,
-        item.isDeductible,
-        item.category
+  private async replaceManualItems(propertyId: number, billingMonth: string, items: ManualItemInput[]): Promise<void> {
+    await database.db!.run(`DELETE FROM transcript_items WHERE property_id = ? AND billing_month = ? AND COALESCE(source, 'manual') = 'manual'`, [propertyId, billingMonth]);
+    let credit = 0; let agreed = 0;
+    for (const item of items) {
+      const amount = Math.round((Number(item.amount) || 0) * 100) / 100;
+      const description = String(item.description ?? '').trim();
+      if (amount <= 0 || !description) continue;
+      const sort = item.isDeductible ? ReportsDatabase.SORT.agreed + agreed++ : ReportsDatabase.SORT.credit + credit++;
+      await database.db!.run(
+        `INSERT INTO transcript_items (property_id, billing_month, description, amount, type, category, is_deductible, sort_order, source, retained_by_agent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`,
+        [propertyId, billingMonth, description, amount, item.isDeductible ? 'deductible' : 'custom', item.category || '', item.isDeductible ? 1 : 0, sort, item.isDeductible && item.retainedByAgent ? 1 : 0]
       );
     }
-  } else {
-    // No custom items, use invoice defaults
-    if (invoiceWaterCharges > 0) {
-      await updateOrCreateItem('Water Charges', invoiceWaterCharges, 'water', false, 'Utilities');
+  }
+
+  private async writeAutoLines(propertyId: number, billingMonth: string, view: PropertyMonthView): Promise<void> {
+    await database.db!.run(`DELETE FROM transcript_items WHERE property_id = ? AND billing_month = ? AND source = 'auto'`, [propertyId, billingMonth]);
+    const typeOf: Record<string, TranscriptItem['type']> = { rent: 'rent', water: 'water', power: 'power', other: 'custom', commission: 'deductible' };
+    const category: Record<string, string> = { rent: 'Rent', water: 'Utilities', power: 'Utilities', other: 'Bills', commission: 'Agent commission' };
+    for (const line of view.statement.lines) {
+      if (!(line.type in typeOf)) continue;       // manual lines are already stored
+      if (line.amount <= 0 && line.type !== 'rent') continue;
+      await database.db!.run(
+        `INSERT INTO transcript_items (property_id, billing_month, description, amount, type, category, is_deductible, sort_order, source, retained_by_agent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'auto', 0)`,
+        [propertyId, billingMonth, line.label, line.amount, typeOf[line.type], category[line.type], line.kind === 'deduction' ? 1 : 0, ReportsDatabase.SORT[line.type as 'rent' | 'water' | 'power' | 'other' | 'commission']]
+      );
     }
+  }
 
-    if (invoicePowerCharges > 0) {
-      await updateOrCreateItem('Power Charges', invoicePowerCharges, 'power', false, 'Utilities');
+  private async writeTranscriptRow(
+    propertyId: number, billingMonth: string, userId: number, view: PropertyMonthView,
+    meta: { landlordName: string; landlordContact: string; notes: string }
+  ): Promise<void> {
+    const t = view.totals;
+    // The legacy columns hold what is IN the landlord's statement (the viewer and the PDF add them up): bills only when the bills
+    // switch is on, and the agent's extra credits under "other". The true collected figures live in the v2 columns below.
+    const credits = view.statement.lines.filter((l) => l.type === 'credit').reduce((s, l) => s + l.amount, 0);
+    const water = view.includeBills ? t.water : 0;
+    const power = view.includeBills ? t.power : 0;
+    const other = Math.round(((view.includeBills ? t.other : 0) + credits) * 100) / 100;
+    const values = [
+      meta.landlordName, meta.landlordContact, view.commissionRatePct, t.rentCollected, water, power, other,
+      view.statement.deductions, view.agent.commission, view.statement.netPayable, meta.notes,
+      view.includeBills ? 1 : 0, t.rentCollected, t.billsCollected, t.systemCollected, t.directCollected,
+      view.agent.collectionCost, view.agent.netCommission, view.agent.agentFees, t.outstandingRent,
+    ];
+    const existing = await database.db!.query('SELECT id FROM monthly_transcripts WHERE property_id = ? AND billing_month = ?', [propertyId, billingMonth]);
+    if (existing.values && existing.values.length > 0) {
+      await database.db!.run(
+        `UPDATE monthly_transcripts SET
+           landlord_name = ?, landlord_contact = ?, agent_commission_rate = ?, gross_rent_collected = ?,
+           total_water_charges = ?, total_power_charges = ?, total_other_charges = ?, total_deductibles = ?,
+           agent_commission = ?, net_amount_to_landlord = ?, notes = ?,
+           include_bills = ?, rent_collected = ?, bills_collected = ?, system_collected = ?, direct_collected = ?,
+           collection_cost = ?, net_commission = ?, agent_fees = ?, outstanding_rent = ?, accounting_version = 2,
+           updated_at = CURRENT_TIMESTAMP
+         WHERE property_id = ? AND billing_month = ?`,
+        [...values, propertyId, billingMonth]
+      );
+    } else {
+      await database.db!.run(
+        `INSERT INTO monthly_transcripts (
+           landlord_name, landlord_contact, agent_commission_rate, gross_rent_collected,
+           total_water_charges, total_power_charges, total_other_charges, total_deductibles,
+           agent_commission, net_amount_to_landlord, notes,
+           include_bills, rent_collected, bills_collected, system_collected, direct_collected,
+           collection_cost, net_commission, agent_fees, outstanding_rent, accounting_version,
+           property_id, billing_month, generated_by, status
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?, 'draft')`,
+        [...values, propertyId, billingMonth, userId]
+      );
     }
   }
 
-  console.log(`[Transcript] Updated/rebuilt items for ${billingMonth}`);
-}
-
-  // private async rebuildTranscriptItemsForMonth(
-  //   propertyId: number,
-  //   billingMonth: string,
-  //   invoiceData: any,
-  //   property: any, 
-  //   customItems?: TranscriptItemInput[]
-  // ): Promise<void> {
-  //   console.log(`[Transcript] Rebuilding items for property ${propertyId}, month ${billingMonth}`);
-    
-  //   // DELETE ALL EXISTING ITEMS FOR THIS MONTH AND PROPERTY
-  //   await database.db!.run(
-  //     'DELETE FROM transcript_items WHERE billing_month = ? AND property_id = ?', 
-  //     [billingMonth, propertyId]
-  //   );
-    
-  //   const { 
-  //     grossRentCollected, 
-  //     invoiceWaterCharges, 
-  //     invoicePowerCharges, 
-  //     totalOtherCharges,
-  //     totalArrears 
-  //   } = invoiceData;
-
-  //   let sortOrder = 1;
-  //   const agentCommission = grossRentCollected * (property.agentCommissionRate / 100);
-
-  //   // Add rent collected item (always income)
-  //   if (grossRentCollected > 0) {
-  //     await this.addTranscriptItemForMonth({
-  //       propertyId,
-  //       description: 'Collectable Rent',
-  //       amount: grossRentCollected,
-  //       type: 'rent',
-  //       isDeductible: false,
-  //       sortOrder: sortOrder++,
-  //       billingMonth
-  //     });
-  //   }
-
-  //   // Add other charges if any
-  //   if (totalOtherCharges > 0) {
-  //     await this.addTranscriptItemForMonth({
-  //       propertyId,
-  //       description: 'Other Charges',
-  //       amount: totalOtherCharges,
-  //       type: 'custom',
-  //       isDeductible: false,
-  //       sortOrder: sortOrder++,
-  //       billingMonth
-  //     });
-  //   }
-
-  //   // Add commission deduction (always deductible)
-  //   if (agentCommission > 0) {
-  //     await this.addTranscriptItemForMonth({
-  //       propertyId,
-  //       description: `Agent Commission (${property.agentCommissionRate}%)`,
-  //       amount: agentCommission,
-  //       type: 'deductible',
-  //       isDeductible: true,
-  //       sortOrder: sortOrder++,
-  //       billingMonth
-  //     });
-  //   }
-
-  //   // Add arrears as deduction if any
-  //   if (totalArrears > 0) {
-  //     await this.addTranscriptItemForMonth({
-  //       propertyId,
-  //       description: 'Outstanding Arrears',
-  //       amount: totalArrears,
-  //       type: 'deductible',
-  //       category: 'Deductions',
-  //       isDeductible: true,
-  //       sortOrder: sortOrder++,
-  //       billingMonth
-  //     });
-  //   }
-
-  //   // Process custom items or use defaults
-  //   if (customItems && customItems.length > 0) {
-  //     const waterItem = customItems.find(item => item.type === 'water');
-  //     const powerItem = customItems.find(item => item.type === 'power');
-
-  //     // Add default water if not overridden by custom
-  //     if (!waterItem && invoiceWaterCharges > 0) {
-  //       await this.addTranscriptItemForMonth({
-  //         propertyId,
-  //         description: 'Water Charges',
-  //         amount: invoiceWaterCharges,
-  //         type: 'water',
-  //         category: 'Utilities',
-  //         isDeductible: false,
-  //         sortOrder: sortOrder++,
-  //         billingMonth
-  //       });
-  //     }
-
-  //     // Add default power if not overridden by custom
-  //     if (!powerItem && invoicePowerCharges > 0) {
-  //       await this.addTranscriptItemForMonth({
-  //         propertyId,
-  //         description: 'Power Charges',
-  //         amount: invoicePowerCharges,
-  //         type: 'power',
-  //         category: 'Utilities',
-  //         isDeductible: false,
-  //         sortOrder: sortOrder++,
-  //         billingMonth
-  //       });
-  //     }
-
-  //     // Add all custom items
-  //     for (const item of customItems) {
-  //       await this.addTranscriptItemForMonth({
-  //         propertyId,
-  //         description: item.description,
-  //         amount: item.amount,
-  //         type: item.type,
-  //         category: item.category,
-  //         isDeductible: item.isDeductible,
-  //         sortOrder: item.sortOrder || sortOrder++,
-  //         billingMonth
-  //       });
-  //     }
-  //   } else {
-  //     // No custom items, use invoice defaults
-  //     if (invoiceWaterCharges > 0) {
-  //       await this.addTranscriptItemForMonth({
-  //         propertyId,
-  //         description: 'Water Charges',
-  //         amount: invoiceWaterCharges,
-  //         type: 'water',
-  //         category: 'Utilities',
-  //         isDeductible: false,
-  //         sortOrder: sortOrder++,
-  //         billingMonth
-  //       });
-  //     }
-
-  //     if (invoicePowerCharges > 0) {
-  //       await this.addTranscriptItemForMonth({
-  //         propertyId,
-  //         description: 'Power Charges',
-  //         amount: invoicePowerCharges,
-  //         type: 'power',
-  //         category: 'Utilities',
-  //         isDeductible: false,
-  //         sortOrder: sortOrder++,
-  //         billingMonth
-  //       });
-  //     }
-  //   }
-
-  //   console.log(`[Transcript] Rebuilt items for ${billingMonth}`);
-  // }
-
-  async getTranscriptWithDetails(transcriptId: number): Promise<TranscriptWithDetails> {
-    // For backward compatibility - if called with ID 0, treat as dynamic request
-    if (transcriptId === 0) {
-      throw new Error('Dynamic transcripts should be generated via generateMonthlyTranscript');
-    }
-
-    // Legacy DB-based lookup for SummariesService compatibility
-    const transcript = await this.getTranscriptById(transcriptId);
-    if (!transcript) {
-      throw new Error('Transcript not found');
-    }
-
-    const property = await database.getPropertyById(transcript.propertyId);
-    if (!property) {
-      throw new Error('Property not found');
-    }
-    
-    // Get items by month instead of transcript ID
-    const items = await this.getTranscriptItemsByMonth(transcript.propertyId, transcript.billingMonth);
-    
-    // Get tenant summary using fresh invoice data
-    const invoiceData = await this.getCurrentInvoiceData(transcript.propertyId, transcript.billingMonth);
-    const tenantSummary = {
-      totalTenants: invoiceData.invoices.length,
-      activeTenants: invoiceData.invoices.filter((inv: any) => inv.isPaid || inv.amountPaid > 0).length,
-      paidInvoices: invoiceData.invoices.filter((inv: any) => inv.isPaid).length,
-      unpaidInvoices: invoiceData.invoices.filter((inv: any) => !inv.isPaid).length
-    };
-
-    return {
-      ...transcript,
-      property,
-      items: items.map(item => ({ ...item, transcriptId })), // Map for backward compatibility
-      tenantSummary
-    };
+  /** Mirror the statement to the cloud right away when online (Landlord Watch reads it). Never blocks or throws. */
+  private pushTranscriptLive(userId: number, propertyId: number, billingMonth: string): void {
+    void syncCoordinator.submit(userId, { kind: 'transcript', key: `${propertyId}:${billingMonth}`, propertyId, payload: { month: billingMonth } }).catch(() => undefined);
   }
 
-  // NEW METHOD: Add items by month instead of transcript ID
-  private async addTranscriptItemForMonth(item: TranscriptItemInput & { propertyId: number }): Promise<TranscriptItem> {
-    const query = `
-      INSERT INTO transcript_items (
-        property_id, billing_month, description, amount, type, category, 
-        is_deductible, sort_order
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `;
-
-    await database.db!.run(query, [
-      item.propertyId,
-      item.billingMonth,
-      item.description,
-      item.amount,
-      item.type,
-      item.category || '',
-      item.isDeductible ? 1 : 0,
-      item.sortOrder || 0
-    ]);
-
-    return await this.getTranscriptItemByMonth(item.billingMonth);
-  }
-
-  // NEW METHOD: Get items by month and property instead of transcript ID
-  private async getTranscriptItemsByMonth(propertyId: number, billingMonth: string): Promise<TranscriptItem[]> {
-    const query = `
-      SELECT * FROM transcript_items 
-      WHERE property_id = ? AND billing_month = ?
-      ORDER BY sort_order ASC
-    `;
-    const result = await database.db!.query(query, [propertyId, billingMonth]);
-    return this.mapToTranscriptItems(result.values || []);
-  }
-
-  // UPDATED: Add property_id and billing_month columns to legacy addTranscriptItem for backward compatibility
-  async addTranscriptItem(item: TranscriptItemInput): Promise<TranscriptItem> {
-    // This method is kept for backward compatibility but not recommended for new code
-    console.warn('[Transcript] addTranscriptItem is deprecated, use month-based items instead');
-    
-    const query = `
-      INSERT INTO transcript_items (
-        property_id, billing_month, description, amount, type, category, 
-        is_deductible, sort_order
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `;
-
-    await database.db!.run(query, [
-      item.billingMonth,
-      item.description,
-      item.amount,
-      item.type,
-      item.category || '',
-      item.isDeductible ? 1 : 0,
-      item.sortOrder || 0
-    ]);
-
-    return await this.getTranscriptItemByMonth(item.billingMonth);
-  }
-
-  private async getCurrentInvoiceData(propertyId: number, billingMonth: string) {
-    // Always get fresh invoice data to reflect any changes
-    const invoices = await database.getInvoices({
-      propertyId,
-      billingMonth
-    });
-
-    const grossRentCollected = invoices
-      .filter(inv => inv.isPaid || inv.amountPaid > 0)
-      .reduce((sum, inv) => sum + inv.rentAmount, 0);
-
-    const invoiceWaterCharges = invoices
-      .filter(inv => inv.isPaid || inv.amountPaid > 0)
-      .reduce((sum, inv) => {
-        const waterAmount = (inv.waterCurrentReading - inv.waterPreviousReading) * 
-          inv.waterUnitPrice + inv.waterStandingFee;
-        return sum + waterAmount;
-      }, 0);
-
-    const invoicePowerCharges = invoices
-      .filter(inv => inv.isPaid || inv.amountPaid > 0)
-      .reduce((sum, inv) => {
-        const powerAmount = (inv.powerCurrentReading - inv.powerPreviousReading) * 
-          inv.powerUnitPrice;
-        return sum + powerAmount;
-      }, 0);
-
-    const totalOtherCharges = invoices
-      .filter(inv => inv.isPaid || inv.amountPaid > 0)
-      .reduce((sum, inv) => sum + inv.otherCharges, 0);
-
-    // Calculate total arrears from all invoices (paid and unpaid)
-    const totalArrears = invoices
-      .reduce((sum, inv) => sum + inv.arrears, 0);
-
-    return {
-      invoices,
-      grossRentCollected,
-      invoiceWaterCharges,
-      invoicePowerCharges,
-      totalOtherCharges,
-      totalArrears
-    };
-  }
-
-  // ==================== BACKWARD COMPATIBILITY METHODS ====================
-  // These methods maintain compatibility with existing components and SummariesService
+  // ==================== STATUS ====================
 
   async finalizeTranscript(transcriptId: number): Promise<void> {
-    // For dynamic transcripts, update the summary transcript status
-    if (transcriptId === 0) {
-      console.log('[Transcript] Cannot finalize dynamic transcript without specific property/month');
-      return;
-    }
-
-    const query = `
-      UPDATE monthly_transcripts 
-      SET status = 'finalized', updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND status = 'draft'
-    `;
-    await database.db!.run(query, [transcriptId]);
+    const row = await this.getTranscriptById(transcriptId);
+    if (!row) return;
+    await this.finalizeTranscriptForMonth(row.propertyId, row.billingMonth, row.generatedBy);
   }
 
   async markTranscriptSent(transcriptId: number): Promise<void> {
-    // For dynamic transcripts, update the summary transcript status
-    if (transcriptId === 0) {
-      console.log('[Transcript] Cannot mark dynamic transcript as sent without specific property/month');
-      return;
-    }
-
-    const query = `
-      UPDATE monthly_transcripts 
-      SET status = 'sent', sent_date = CURRENT_DATE, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND status = 'finalized'
-    `;
-    await database.db!.run(query, [transcriptId]);
+    await database.db!.run(
+      `UPDATE monthly_transcripts SET status = 'sent', sent_date = CURRENT_DATE, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'finalized'`,
+      [transcriptId]
+    );
   }
 
   async updateTranscriptStatus(
@@ -831,104 +458,58 @@ export class ReportsDatabase {
     transcriptNotes?: string,
     _notes?: string
   ): Promise<void> {
+    if (status === 'finalized') {
+      const row = await this.getTranscriptById(transcriptId);
+      if (row && row.status === 'draft') { await this.finalizeTranscriptForMonth(row.propertyId, row.billingMonth, row.generatedBy); }
+      if (transcriptNotes !== undefined) await database.db!.run('UPDATE monthly_transcripts SET notes = ? WHERE id = ?', [transcriptNotes, transcriptId]);
+      return;
+    }
     let query = `UPDATE monthly_transcripts SET status = ?, updated_at = CURRENT_TIMESTAMP`;
-    const values: ["draft" | "finalized" | "sent" | "acknowledged", ...string[]] = [status];
-
-    if (status === "sent") {
-      query += ", sent_date = CURRENT_DATE";
-    } else if (status === "acknowledged") {
-      query += ", acknowledged_date = CURRENT_DATE";
-    }
-
-    if (transcriptNotes !== undefined) {
-      query += ", notes = ?";
-      values.push(transcriptNotes);
-    }
-
-    query += " WHERE id = ?";
-    values.push(transcriptId.toString());
-
+    const values: Array<string | number> = [status];
+    if (status === 'sent') query += ', sent_date = CURRENT_DATE';
+    else if (status === 'acknowledged') query += ', acknowledged_date = CURRENT_DATE';
+    if (transcriptNotes !== undefined) { query += ', notes = ?'; values.push(transcriptNotes); }
+    query += ' WHERE id = ?';
+    values.push(transcriptId);
     await database.db!.run(query, values);
   }
 
-  // UPDATED: For backward compatibility, generate dynamic list like rent record sheets
+  // ==================== LISTS ====================
+
+  /** Months with invoices, newest first. A month with no generated transcript appears as a virtual row (id 0, isGenerated false). */
   async getTranscriptsByProperty(propertyId: number, limit: number = 12): Promise<MonthlyTranscript[]> {
-    console.log(`[Transcript] Generating dynamic transcript list for property ${propertyId}`);
-    
     const property = await database.getPropertyById(propertyId);
-    if (!property) {
-      return [];
-    }
-
-    // Generate transcripts for the last 12 months dynamically
-    const transcripts: MonthlyTranscript[] = [];
-    const currentDate = new Date();
-    
-    for (let i = 0; i < limit; i++) {
-      const monthDate = new Date(currentDate.getFullYear(), currentDate.getMonth() - i, 1);
-      const billingMonth = `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, '0')}`;
-      
-      // Check if there's any invoice data for this month
-      const invoices = await database.getInvoices({
-        propertyId,
-        billingMonth
+    if (!property) return [];
+    const months = await database.db!.query(
+      `SELECT DISTINCT billing_month FROM invoices WHERE property_id = ? ORDER BY billing_month DESC LIMIT ?`,
+      [propertyId, limit]
+    );
+    const out: MonthlyTranscript[] = [];
+    for (const m of months.values || []) {
+      const billingMonth = String(m.billing_month);
+      const row = await this.getTranscriptRow(propertyId, billingMonth);
+      if (row) { out.push({ ...row, isGenerated: true }); continue; }
+      const view = await accountingService.getPropertyMonth(propertyId, billingMonth);
+      if (!view) continue;
+      const now = new Date().toISOString();
+      out.push({
+        id: 0, propertyId, billingMonth, landlordName: '', landlordContact: '', agentCommissionRate: property.agentCommissionRate,
+        grossRentCollected: view.totals.rentCollected, totalWaterCharges: view.totals.water, totalPowerCharges: view.totals.power, totalOtherCharges: view.totals.other,
+        totalDeductibles: view.statement.deductions, agentCommission: view.agent.commission, netAmountToLandlord: view.statement.netPayable,
+        status: 'draft', notes: '', generatedBy: property.userId, createdAt: now, updatedAt: now, isGenerated: false,
+        includeBills: view.includeBills, rentCollected: view.totals.rentCollected, billsCollected: view.totals.billsCollected,
+        collectionCost: view.agent.collectionCost, netCommission: view.agent.netCommission, outstandingRent: view.totals.outstandingRent, accountingVersion: 2,
       });
-
-      // Only include months with invoice data
-      if (invoices.length > 0) {
-        try {
-          // Get the summary transcript if it exists, otherwise create a minimal one
-          const summaryTranscript = await this.getSummaryTranscript(propertyId, billingMonth);
-          
-          if (summaryTranscript) {
-            transcripts.push({
-              ...summaryTranscript,
-              id: i + 1 // Dynamic ID for UI consistency
-            });
-          } else {
-            // Create minimal transcript for display
-            const invoiceData = await this.getCurrentInvoiceData(propertyId, billingMonth);
-            const agentCommission = invoiceData.grossRentCollected * (property.agentCommissionRate / 100);
-            
-            transcripts.push({
-              id: i + 1, // Dynamic ID for UI consistency
-              propertyId,
-              billingMonth,
-              landlordName: '',
-              landlordContact: '',
-              agentCommissionRate: property.agentCommissionRate,
-              grossRentCollected: invoiceData.grossRentCollected,
-              totalWaterCharges: invoiceData.invoiceWaterCharges,
-              totalPowerCharges: invoiceData.invoicePowerCharges,
-              totalOtherCharges: invoiceData.totalOtherCharges,
-              totalDeductibles: agentCommission + invoiceData.totalArrears,
-              agentCommission,
-              netAmountToLandlord: invoiceData.grossRentCollected + invoiceData.totalOtherCharges - agentCommission - invoiceData.totalArrears,
-              status: 'draft',
-              notes: '',
-              generatedBy: property.userId,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString()
-            });
-          }
-        } catch (error) {
-          console.warn(`[Transcript] Could not generate transcript for ${billingMonth}:`, error);
-        }
-      }
     }
-
-    return transcripts.sort((a, b) => b.billingMonth.localeCompare(a.billingMonth));
+    return out.sort((a, b) => b.billingMonth.localeCompare(a.billingMonth));
   }
 
   async getTranscriptsByUser(userId: number, limit: number = 50): Promise<MonthlyTranscript[]> {
-    console.log(`[Transcript] Getting transcripts for user ${userId} - using DB summaries for compatibility`);
-    
-    // Use DB-stored summaries for SummariesService compatibility
     const query = `
       SELECT mt.* FROM monthly_transcripts mt
       JOIN properties p ON mt.property_id = p.id
       WHERE p.user_id = ? AND p.is_restricted = 0
-      ORDER BY mt.billing_month DESC 
+      ORDER BY mt.billing_month DESC
       LIMIT ?
     `;
     const result = await database.db!.query(query, [userId, limit]);
@@ -936,168 +517,82 @@ export class ReportsDatabase {
   }
 
   private async getSummaryTranscript(propertyId: number, billingMonth: string): Promise<MonthlyTranscript | null> {
-    const query = `
-      SELECT * FROM monthly_transcripts 
-      WHERE property_id = ? AND billing_month = ?
-    `;
-    const result = await database.db!.query(query, [propertyId, billingMonth]);
-    
-    if (result.values && result.values.length > 0) {
-      return this.mapToTranscript(result.values[0]);
-    }
+    const result = await database.db!.query('SELECT * FROM monthly_transcripts WHERE property_id = ? AND billing_month = ?', [propertyId, billingMonth]);
+    if (result.values && result.values.length > 0) return this.mapToTranscript(result.values[0]);
     return null;
   }
 
-  // ==================== ITEM MANAGEMENT (BACKWARD COMPATIBILITY) ====================
+  /** Legacy lookup by database id (kept for older callers). New code uses getTranscriptForMonth. */
+  async getTranscriptWithDetails(transcriptId: number): Promise<TranscriptWithDetails> {
+    const row = await this.getTranscriptById(transcriptId);
+    if (!row) throw new Error('Transcript not found');
+    const t = await this.getTranscriptForMonth(row.propertyId, row.billingMonth);
+    if (!t) throw new Error('Transcript not found');
+    return t;
+  }
 
+  private async getTranscriptItemsByMonth(propertyId: number, billingMonth: string): Promise<TranscriptItem[]> {
+    const result = await database.db!.query(
+      'SELECT * FROM transcript_items WHERE property_id = ? AND billing_month = ? ORDER BY sort_order ASC, id ASC',
+      [propertyId, billingMonth]
+    );
+    return this.mapToTranscriptItems(result.values || []);
+  }
+
+  // ==================== MANUAL ITEM EDITS ====================
+
+  /** Edit one of the agent's own lines. Auto lines are rebuilt from the invoices and cannot be edited. */
   async updateTranscriptItem(id: number, updates: Partial<TranscriptItemInput>): Promise<void> {
-    const fields = [];
-    const values = [];
-
-    if (updates.description !== undefined) {
-      fields.push('description = ?');
-      values.push(updates.description);
-    }
-    if (updates.amount !== undefined) {
-      fields.push('amount = ?');
-      values.push(updates.amount);
-    }
-    if (updates.type !== undefined) {
-      fields.push('type = ?');
-      values.push(updates.type);
-    }
-    if (updates.category !== undefined) {
-      fields.push('category = ?');
-      values.push(updates.category);
-    }
-    if (updates.isDeductible !== undefined) {
-      fields.push('is_deductible = ?');
-      values.push(updates.isDeductible ? 1 : 0);
-    }
-    if (updates.sortOrder !== undefined) {
-      fields.push('sort_order = ?');
-      values.push(updates.sortOrder);
-    }
-
+    const found = await database.db!.query(`SELECT property_id, billing_month, COALESCE(source, 'manual') AS source FROM transcript_items WHERE id = ?`, [id]);
+    const item: any = found.values?.[0];
+    if (!item) return;
+    if (item.source !== 'manual') throw new Error('This line is calculated from the invoices and cannot be edited. Use the bills switch or add your own line.');
+    const fields: string[] = []; const values: Array<string | number> = [];
+    if (updates.description !== undefined) { fields.push('description = ?'); values.push(updates.description); }
+    if (updates.amount !== undefined) { fields.push('amount = ?'); values.push(updates.amount); }
+    if (updates.category !== undefined) { fields.push('category = ?'); values.push(updates.category); }
+    if (updates.isDeductible !== undefined) { fields.push('is_deductible = ?', 'type = ?'); values.push(updates.isDeductible ? 1 : 0, updates.isDeductible ? 'deductible' : 'custom'); }
+    if (updates.retainedByAgent !== undefined) { fields.push('retained_by_agent = ?'); values.push(updates.retainedByAgent ? 1 : 0); }
+    if (updates.sortOrder !== undefined) { fields.push('sort_order = ?'); values.push(updates.sortOrder); }
     if (fields.length === 0) return;
-
-    fields.push('updated_at = CURRENT_TIMESTAMP');
-    values.push(id);
-
-    const query = `UPDATE transcript_items SET ${fields.join(', ')} WHERE id = ?`;
-    await database.db!.run(query, values);
-
-    // Update summary transcript totals if exists
-    const itemQuery = 'SELECT property_id, billing_month FROM transcript_items WHERE id = ?';
-    const itemResult = await database.db!.query(itemQuery, [id]);
-    if (itemResult.values && itemResult.values.length > 0) {
-      const { property_id, billing_month } = itemResult.values[0];
-      await this.updateSummaryTranscriptTotals(property_id, billing_month);
-    }
+    fields.push('updated_at = CURRENT_TIMESTAMP'); values.push(id);
+    await database.db!.run(`UPDATE transcript_items SET ${fields.join(', ')} WHERE id = ?`, values);
+    await this.refreshIfDraft(Number(item.property_id), String(item.billing_month));
   }
 
   async deleteTranscriptItem(id: number): Promise<void> {
-    // Get property and month before deleting
-    const itemQuery = 'SELECT property_id, billing_month FROM transcript_items WHERE id = ?';
-    const itemResult = await database.db!.query(itemQuery, [id]);
-    
-    if (itemResult.values && itemResult.values.length > 0) {
-      const { property_id, billing_month } = itemResult.values[0];
-      
-      await database.db!.run('DELETE FROM transcript_items WHERE id = ?', [id]);
-      await this.updateSummaryTranscriptTotals(property_id, billing_month);
-    }
+    const found = await database.db!.query(`SELECT property_id, billing_month, COALESCE(source, 'manual') AS source FROM transcript_items WHERE id = ?`, [id]);
+    const item: any = found.values?.[0];
+    if (!item || item.source !== 'manual') return;
+    await database.db!.run('DELETE FROM transcript_items WHERE id = ?', [id]);
+    await this.refreshIfDraft(Number(item.property_id), String(item.billing_month));
   }
 
-  private async updateSummaryTranscriptTotals(propertyId: number, billingMonth: string): Promise<void> {
-    console.log(`[Transcript] Updating summary transcript totals for ${propertyId}/${billingMonth}`);
-    
-    // Get all items for this month/property
-    const items = await this.getTranscriptItemsByMonth(propertyId, billingMonth);
-    
-    let totalDeductibles = 0;
-    let totalWaterCharges = 0;
-    let totalPowerCharges = 0;
-    let agentCommission = 0;
-    let totalIncome = 0;
-
-    for (const item of items) {
-      if (item.isDeductible) {
-        totalDeductibles += item.amount;
-        // Track commission separately
-        if (item.description.toLowerCase().includes('commission')) {
-          agentCommission = item.amount;
-        }
-      } else {
-        totalIncome += item.amount;
-        // Track utilities separately for reporting
-        if (item.type === 'water') {
-          totalWaterCharges += item.amount;
-        } else if (item.type === 'power') {
-          totalPowerCharges += item.amount;
-        }
-      }
-    }
-
-    // Calculate net amount: Total Income - Total Deductions
-    const netAmountToLandlord = totalIncome - totalDeductibles;
-
-    // Update summary transcript if it exists
-    const updateQuery = `
-      UPDATE monthly_transcripts 
-      SET total_deductibles = ?, net_amount_to_landlord = ?, 
-          total_water_charges = ?, total_power_charges = ?,
-          agent_commission = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE property_id = ? AND billing_month = ?
-    `;
-
-    await database.db!.run(updateQuery, [
-      totalDeductibles, 
-      netAmountToLandlord, 
-      totalWaterCharges, 
-      totalPowerCharges,
-      agentCommission,
-      propertyId,
-      billingMonth
-    ]);
+  private async refreshIfDraft(propertyId: number, billingMonth: string): Promise<void> {
+    const row = await this.getTranscriptRow(propertyId, billingMonth);
+    if (row && row.status === 'draft') await this.generateTranscript(propertyId, billingMonth, row.generatedBy);
   }
 
-  // ==================== DELETION OPERATIONS ====================
+  // ==================== DELETION ====================
 
   async deleteTranscript(transcriptId: number): Promise<void> {
-    // Check if transcript can be deleted (only drafts)
     const transcript = await this.getTranscriptById(transcriptId);
-    if (!transcript) {
-      throw new Error('Transcript not found');
-    }
-
-    if (transcript.status !== 'draft') {
-      throw new Error('Only draft transcripts can be deleted');
-    }
-
-    // Delete summary transcript and associated items
-    await database.db!.run('DELETE FROM transcript_items WHERE property_id = ? AND billing_month = ?', 
-      [transcript.propertyId, transcript.billingMonth]);
+    if (!transcript) throw new Error('Transcript not found');
+    if (transcript.status !== 'draft') throw new Error('Only draft transcripts can be deleted');
+    await database.db!.run('DELETE FROM transcript_items WHERE property_id = ? AND billing_month = ?', [transcript.propertyId, transcript.billingMonth]);
     await database.db!.run('DELETE FROM monthly_transcripts WHERE id = ?', [transcriptId]);
   }
 
-  // ==================== UTILITY METHOD - Dynamic Availability Check ====================
+  // ==================== AVAILABILITY ====================
 
   async isDynamicTranscriptAvailable(propertyId: number, billingMonth: string): Promise<boolean> {
     try {
       const property = await database.getPropertyById(propertyId);
-      if (!property || property.isRestricted) {
-        return false;
-      }
-
-      const invoices = await database.getInvoices({
-        propertyId,
-        billingMonth
-      });
-
+      if (!property || property.isRestricted) return false;
+      const invoices = await database.getInvoices({ propertyId, billingMonth });
       return invoices.length > 0;
     } catch (error) {
-      console.error('[Transcript] Error checking dynamic availability:', error);
+      console.error('[Transcript] Error checking availability:', error);
       return false;
     }
   }
@@ -1133,6 +628,11 @@ export class ReportsDatabase {
       console.error('[RentRecord] Error generating rent record sheet:', error);
       throw error;
     }
+  }
+
+  private async getCurrentInvoiceData(propertyId: number, billingMonth: string) {
+    const invoices = await database.getInvoices({ propertyId, billingMonth });
+    return { invoices };
   }
 
   private async generateDynamicRentRecord(
@@ -1754,16 +1254,6 @@ export class ReportsDatabase {
   //   return this.mapToTranscriptItems(result.values || []);
   // }
 
-  private async getTranscriptItemByMonth(billingMonth: string): Promise<TranscriptItem> {
-    const query = 'SELECT * FROM transcript_items WHERE billing_month = ?';
-    const result = await database.db!.query(query, [billingMonth]);
-    
-    if (result.values && result.values.length > 0) {
-      return this.mapToTranscriptItem(result.values[0]);
-    }
-    throw new Error('Transcript item not found');
-  }
-
   private async getRentRecordById(id: number): Promise<RentRecordSheet | null> {
     const query = 'SELECT * FROM rent_record_sheets WHERE id = ?';
     const result = await database.db!.query(query, [id]);
@@ -1797,7 +1287,19 @@ export class ReportsDatabase {
       sentDate: row.sent_date,
       acknowledgedDate: row.acknowledged_date,
       createdAt: row.created_at,
-      updatedAt: row.updated_at
+      updatedAt: row.updated_at,
+      isGenerated: true,
+      includeBills: row.include_bills === null || row.include_bills === undefined ? true : Number(row.include_bills) === 1,
+      rentCollected: Number(row.rent_collected) || 0,
+      billsCollected: Number(row.bills_collected) || 0,
+      systemCollected: Number(row.system_collected) || 0,
+      directCollected: Number(row.direct_collected) || 0,
+      collectionCost: Number(row.collection_cost) || 0,
+      netCommission: Number(row.net_commission) || 0,
+      agentFees: Number(row.agent_fees) || 0,
+      outstandingRent: Number(row.outstanding_rent) || 0,
+      accountingVersion: Number(row.accounting_version) || 1,
+      finalizedAt: row.finalized_at || undefined
     };
   }
 
@@ -1815,6 +1317,8 @@ export class ReportsDatabase {
       category: row.category,
       isDeductible: Boolean(row.is_deductible),
       sortOrder: row.sort_order,
+      source: row.source === 'auto' ? 'auto' : 'manual',
+      retainedByAgent: Boolean(row.retained_by_agent),
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };

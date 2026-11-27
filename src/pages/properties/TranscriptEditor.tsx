@@ -1,30 +1,15 @@
-import React, { useState, useEffect } from 'react';
-import {
-  X,
-  ChevronLeft,
-  ChevronRight,
-  Save,
-  Plus,
-  Trash2,
-  User,
-  Phone,
-  Building2,
-  Calendar,
-  Banknote,
-  AlertCircle,
-  CheckCircle,
-  Edit3,
-  GripVertical,
-  Droplets,
-  Zap
-} from 'lucide-react';
+// Customize a landlord transcript. Rent, bills and commission are never typed in here: they come from the invoices and what was
+// collected. What the agent controls is (1) whether bills are added to the landlord's payout, (2) the agreed costs deducted
+// from the landlord, (3) any extra amount added to the payout, (4) the landlord's details and a note. The preview on top is the
+// accounting engine's own result for exactly what is typed, before anything is saved.
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, Plus, Trash2, X } from 'lucide-react';
 import { database } from '../../services/database/Database';
-import { 
-  reportsDatabase, 
-  type TranscriptWithDetails,
-  type TranscriptItemInput,
-  type MonthlyTranscriptInput 
-} from '../../services/database/ReportsDatabase';
+import { accountingService, type PropertyMonthView } from '../../services/database/AccountingService';
+import { reportsDatabase, type TranscriptWithDetails } from '../../services/database/ReportsDatabase';
+import { formatKES } from '../../utils/FormatUtils';
+import { BillsSwitch, MonthSwitcher, PayToLandlordCard } from './accountingWidgets';
+import { monthLabel } from './monthUtils';
 
 interface TranscriptEditorProps {
   propertyId: number;
@@ -34,820 +19,209 @@ interface TranscriptEditorProps {
   onSaved: () => void;
 }
 
-interface FormData {
-  landlordName: string;
-  landlordContact: string;
-  notes: string;
-}
+/** 'fee' = the agent's own fee (agent income); 'third' = paid to a third party for the landlord; 'credit' = added to the payout. */
+type RowKind = 'fee' | 'third' | 'credit';
+interface Row { key: string; description: string; amount: string; kind: RowKind }
 
-interface UtilityItem {
-  id: string;
-  description: string;
-  amount: number;
-  type: 'water' | 'power';
-  isRemittedToLandlord: boolean;
-  isNew: boolean;
-}
+let rowSeq = 0;
+const newRow = (kind: RowKind, description = '', amount = ''): Row => ({ key: `r${++rowSeq}`, description, amount, kind });
+const KIND_LABEL: Record<RowKind, string> = { fee: 'My fee', third: 'Paid to a third party', credit: 'Add to landlord' };
 
-interface CustomItem {
-  id: string;
-  description: string;
-  amount: number;
-  type: 'deductible' | 'income';
-  category: string;
-  isDeductible: boolean;
-  isNew: boolean;
-}
-
-const TranscriptEditor: React.FC<TranscriptEditorProps> = ({
-  propertyId,
-  selectedMonth,
-  userId,
-  onClose,
-  onSaved
-}) => {
-  const [property, setProperty] = useState<any>(null);
-  const [transcript, setTranscript] = useState<TranscriptWithDetails | null>(null);
+const TranscriptEditor: React.FC<TranscriptEditorProps> = ({ propertyId, selectedMonth, userId, onClose, onSaved }) => {
+  const [month, setMonth] = useState(selectedMonth);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [currentMonth, setCurrentMonth] = useState(selectedMonth);
-  const [formData, setFormData] = useState<FormData>({
-    landlordName: '',
-    landlordContact: '',
-    notes: ''
-  });
-  const [utilityItems, setUtilityItems] = useState<UtilityItem[]>([]);
-  const [customItems, setCustomItems] = useState<CustomItem[]>([]);
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [propertyName, setPropertyName] = useState('');
+  const [transcript, setTranscript] = useState<TranscriptWithDetails | null>(null);
+  const [landlordName, setLandlordName] = useState('');
+  const [landlordContact, setLandlordContact] = useState('');
+  const [notes, setNotes] = useState('');
+  const [includeBills, setIncludeBills] = useState(true);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [makeDefault, setMakeDefault] = useState(false);
+  const [preview, setPreview] = useState<PropertyMonthView | null>(null);
+
+  const locked = transcript !== null && transcript.status !== 'draft';
+
+  // ---- load the month ----
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true); setError(null);
+      try {
+        const [property, t, base] = await Promise.all([
+          database.getPropertyById(propertyId),
+          reportsDatabase.getTranscriptForMonth(propertyId, month),
+          accountingService.getPropertyMonth(propertyId, month),
+        ]);
+        if (cancelled) return;
+        setPropertyName(property?.name ?? '');
+        setTranscript(t);
+        setLandlordName(t?.landlordName ?? '');
+        setLandlordContact(t?.landlordContact ?? '');
+        setNotes(t?.notes ?? '');
+        setIncludeBills(t ? Boolean(t.includeBills) : base?.includeBills ?? true);
+        setRows(t
+          ? t.items.filter((i) => i.source === 'manual').map((i) => newRow(i.isDeductible ? (i.retainedByAgent ? 'fee' : 'third') : 'credit', i.description, String(i.amount)))
+          : []);
+        setMakeDefault(false);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load this month.');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [propertyId, month]);
+
+  // ---- parsed rows + live preview from the engine ----
+  const parsed = useMemo(() => rows.map((r) => ({ ...r, value: Math.round((Number(r.amount) || 0) * 100) / 100 })), [rows]);
+  const valid = useMemo(() => parsed.filter((r) => r.value > 0 && r.description.trim()), [parsed]);
 
   useEffect(() => {
-    loadData();
-  }, [propertyId, currentMonth]);
+    if (loading) return;
+    const t = setTimeout(async () => {
+      try {
+        setPreview(await accountingService.getPropertyMonth(propertyId, month, {
+          includeBills,
+          agreedCosts: valid.filter((r) => r.kind !== 'credit').map((r) => ({ description: r.description.trim(), amount: r.value, retainedByAgent: r.kind === 'fee' })),
+          extraCredits: valid.filter((r) => r.kind === 'credit').map((r) => ({ description: r.description.trim(), amount: r.value })),
+        }));
+      } catch (e) { console.error('Preview failed', e); }
+    }, 150);
+    return () => clearTimeout(t);
+  }, [loading, propertyId, month, includeBills, valid]);
 
-  const loadData = async () => {
-    try {
-      setLoading(true);
-      
-      // Load property data
-      const propertyData = await database.getPropertyById(propertyId);
-      setProperty(propertyData);
+  const update = (key: string, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const incomplete = parsed.some((r) => (r.description.trim() && !(r.value > 0)) || (!r.description.trim() && r.value > 0));
 
-      // Try to load existing transcript
-      const existingTranscripts = await reportsDatabase.getTranscriptsByProperty(propertyId, 12);
-      const monthTranscript = existingTranscripts.find(t => t.billingMonth === currentMonth);
-
-      if (monthTranscript) {
-        const transcriptWithDetails = await reportsDatabase.getTranscriptWithDetails(monthTranscript.id);
-        setTranscript(transcriptWithDetails);
-        
-        // Populate form with existing data
-        setFormData({
-          landlordName: transcriptWithDetails.landlordName,
-          landlordContact: transcriptWithDetails.landlordContact || '',
-          notes: transcriptWithDetails.notes || ''
-        });
-
-        // Load utility items (water and power)
-        const waterItem = transcriptWithDetails.items.find(item => item.type === 'water');
-        const powerItem = transcriptWithDetails.items.find(item => item.type === 'power');
-        
-        const utilityItemsFromTranscript: UtilityItem[] = [];
-        
-        if (waterItem) {
-          utilityItemsFromTranscript.push({
-            id: waterItem.id.toString(),
-            description: waterItem.description,
-            amount: waterItem.amount,
-            type: 'water',
-            isRemittedToLandlord: !waterItem.isDeductible,
-            isNew: false
-          });
-        }
-        
-        if (powerItem) {
-          utilityItemsFromTranscript.push({
-            id: powerItem.id.toString(),
-            description: powerItem.description,
-            amount: powerItem.amount,
-            type: 'power',
-            isRemittedToLandlord: !powerItem.isDeductible,
-            isNew: false
-          });
-        }
-        
-        setUtilityItems(utilityItemsFromTranscript);
-
-        // Load custom items (excluding rent, water, power, and commission)
-        const customTranscriptItems = transcriptWithDetails.items
-          .filter(item => !['rent', 'water', 'power'].includes(item.type) && 
-                         !item.description.toLowerCase().includes('commission'))
-          .map(item => ({
-            id: item.id.toString(),
-            description: item.description,
-            amount: item.amount,
-            type: item.isDeductible ? 'deductible' as const : 'income' as const,
-            category: item.category || '',
-            isDeductible: item.isDeductible,
-            isNew: false
-          }));
-        
-        setCustomItems(customTranscriptItems);
-      } else {
-        // New transcript - prefill utility items from invoices
-        await loadUtilityDefaults();
-        setFormData({
-          landlordName: '',
-          landlordContact: '',
-          notes: ''
-        });
-        setCustomItems([]);
-      }
-    } catch (error) {
-      console.error('Error loading transcript editor data:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadUtilityDefaults = async () => {
-    try {
-      // Get invoices for the current month to calculate default utility amounts
-      const invoices = await database.getInvoices({
-        propertyId,
-        billingMonth: currentMonth
-      });
-
-      const totalWaterCharges = invoices
-        .filter(inv => inv.isPaid || inv.amountPaid > 0)
-        .reduce((sum, inv) => {
-          const waterAmount = (inv.waterCurrentReading - inv.waterPreviousReading) * 
-            inv.waterUnitPrice + inv.waterStandingFee;
-          return sum + waterAmount;
-        }, 0);
-
-      const totalPowerCharges = invoices
-        .filter(inv => inv.isPaid || inv.amountPaid > 0)
-        .reduce((sum, inv) => {
-          const powerAmount = (inv.powerCurrentReading - inv.powerPreviousReading) * 
-            inv.powerUnitPrice;
-          return sum + powerAmount;
-        }, 0);
-
-      const defaultUtilities: UtilityItem[] = [];
-      
-      if (totalWaterCharges > 0) {
-        defaultUtilities.push({
-          id: 'water-default',
-          description: 'Water Charges',
-          amount: totalWaterCharges,
-          type: 'water',
-          isRemittedToLandlord: true, // Default to remitting to landlord
-          isNew: true
-        });
-      }
-
-      if (totalPowerCharges > 0) {
-        defaultUtilities.push({
-          id: 'power-default',
-          description: 'Power Charges',
-          amount: totalPowerCharges,
-          type: 'power',
-          isRemittedToLandlord: true, // Default to remitting to landlord
-          isNew: true
-        });
-      }
-
-      setUtilityItems(defaultUtilities);
-    } catch (error) {
-      console.error('Error loading utility defaults:', error);
-      // Set empty defaults if there's an error
-      setUtilityItems([]);
-    }
-  };
-
-  const getMonthName = (monthStr: string) => {
-    const [year, month] = monthStr.split('-');
-    const date = new Date(parseInt(year), parseInt(month) - 1);
-    return date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  };
-
-  const navigateMonth = (direction: 'prev' | 'next') => {
-    const [year, month] = currentMonth.split('-').map(Number);
-    const currentDate = new Date(year, month - 1);
-    
-    if (direction === 'prev') {
-      currentDate.setMonth(currentDate.getMonth() - 1);
-    } else {
-      currentDate.setMonth(currentDate.getMonth() + 1);
-    }
-    
-    const newMonth = `${currentDate.getFullYear()}-${(currentDate.getMonth() + 1).toString().padStart(2, '0')}`;
-    setCurrentMonth(newMonth);
-  };
-
-  const updateUtilityItem = (id: string, updates: Partial<UtilityItem>) => {
-    setUtilityItems(items => 
-      items.map(item => 
-        item.id === id 
-          ? { ...item, ...updates }
-          : item
-      )
-    );
-  };
-
-  const addCustomItem = () => {
-    const newItem: CustomItem = {
-      id: `new-${Date.now()}`,
-      description: '',
-      amount: 0,
-      type: 'deductible',
-      category: '',
-      isDeductible: true,
-      isNew: true
-    };
-    setCustomItems([...customItems, newItem]);
-  };
-
-  const updateCustomItem = (id: string, updates: Partial<CustomItem>) => {
-    setCustomItems(items => 
-      items.map(item => 
-        item.id === id 
-          ? { ...item, ...updates, isDeductible: updates.type === 'deductible' }
-          : item
-      )
-    );
-  };
-
-  const removeCustomItem = (id: string) => {
-    setCustomItems(items => items.filter(item => item.id !== id));
-  };
-
-  const validateForm = (): boolean => {
-    const newErrors: Record<string, string> = {};
-
-    if (!formData.landlordName.trim()) {
-      newErrors.landlordName = 'Landlord name is required';
-    }
-
-    // Validate utility items
-    utilityItems.forEach((item) => {
-      if (!item.description.trim()) {
-        newErrors[`utility-${item.id}-description`] = 'Description is required';
-      }
-      if (item.amount < 0) {
-        newErrors[`utility-${item.id}-amount`] = 'Amount cannot be negative';
-      }
-    });
-
-    // Validate custom items
-    customItems.forEach((item) => {
-      if (!item.description.trim()) {
-        newErrors[`item-${item.id}-description`] = 'Description is required';
-      }
-      if (item.amount <= 0) {
-        newErrors[`item-${item.id}-amount`] = 'Amount must be greater than 0';
-      }
-    });
-
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-  };
-
-const handleSave = async () => {
-  if (!validateForm()) return;
-
-  try {
+  const save = async () => {
+    setError(null);
+    if (!landlordName.trim()) { setError("Please enter the landlord's name."); return; }
+    if (incomplete) { setError('Each line needs a description and an amount above zero.'); return; }
     setSaving(true);
-
-    // Prepare utility items with corrected logic
-    const utilityItemsInput: TranscriptItemInput[] = utilityItems.map(item => ({
-      description: item.description,
-      amount: item.amount,
-      type: item.type,
-      category: 'Utilities',
-      // CORRECTED LOGIC: 
-      // - When isRemittedToLandlord is TRUE (Remit to Landlord): Not a deduction, it's income (isDeductible = false)
-      // - When isRemittedToLandlord is FALSE (Agent Pays): It's a deduction from landlord payment (isDeductible = true)
-      isDeductible: !item.isRemittedToLandlord,
-      billingMonth: currentMonth
-    }));
-
-    // Prepare custom items
-    const customItemsInput: TranscriptItemInput[] = customItems.map(item => ({
-      description: item.description,
-      amount: item.amount,
-      type: item.type === 'deductible' ? 'deductible' : 'custom',
-      category: item.category,
-      isDeductible: item.isDeductible,
-      billingMonth: currentMonth
-    }));
-
-    // Combine all custom items (utilities + custom)
-    const allCustomItems = [...utilityItemsInput, ...customItemsInput];
-
-    // Prepare the transcript input for the new dynamic system
-    const transcriptInput: MonthlyTranscriptInput = {
-      propertyId,
-      billingMonth: currentMonth,
-      landlordName: formData.landlordName,
-      landlordContact: formData.landlordContact || undefined,
-      notes: formData.notes || undefined,
-      customItems: allCustomItems
-    };
-
-    if (transcript && transcript.id > 0) {
-      // UPDATING EXISTING TRANSCRIPT
-      console.log(`[TranscriptEditor] Updating existing transcript ${transcript.id}`);
-
-      // Update the summary transcript metadata
-      await reportsDatabase.updateTranscriptStatus(
-        transcript.id, 
-        transcript.status, 
-        formData.notes
-      );
-
-      // Clear and rebuild all items for this month using the new dynamic system
-      // The ReportsDatabase will handle clearing existing items and rebuilding from fresh data + custom items
-      await reportsDatabase.generateMonthlyTranscript(transcriptInput, userId);
-
-      console.log(`[TranscriptEditor] Successfully updated transcript ${transcript.id}`);
-    } else {
-      // CREATING NEW TRANSCRIPT
-      console.log(`[TranscriptEditor] Creating new transcript for ${currentMonth}`);
-
-      // Generate new dynamic transcript with custom items
-      await reportsDatabase.generateMonthlyTranscript(transcriptInput, userId);
-
-      console.log(`[TranscriptEditor] Successfully created new transcript for ${currentMonth}`);
+    try {
+      await reportsDatabase.generateTranscript(propertyId, month, userId, {
+        landlordName: landlordName.trim(), landlordContact: landlordContact.trim(), notes, includeBills,
+        manualItems: valid.map((r) => ({ description: r.description.trim(), amount: r.value, isDeductible: r.kind !== 'credit', retainedByAgent: r.kind === 'fee' })),
+      });
+      if (makeDefault) await accountingService.setPropertyIncludeBillsDefault(propertyId, includeBills);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save the transcript.');
+    } finally {
+      setSaving(false);
     }
+  };
 
-    // Success - trigger refresh in parent component
-    onSaved();
-  } catch (error) {
-    console.error('[TranscriptEditor] Error saving transcript:', error);
-    
-    // Show user-friendly error message
-    let errorMessage = 'Failed to save transcript. Please try again.';
-    
-    if (error instanceof Error) {
-      if (error.message.includes('Property not found')) {
-        errorMessage = 'Property not found. Please refresh and try again.';
-      } else if (error.message.includes('restricted')) {
-        errorMessage = 'Cannot save transcript for restricted property.';
-      } else if (error.message.includes('validation')) {
-        errorMessage = 'Please check all fields and try again.';
-      }
-    }
-    
-    setErrors({ general: errorMessage });
-  } finally {
-    setSaving(false);
-  }
-};
-
-  if (loading) {
-    return (
-      <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-busy="true" aria-label="Loading">
-        <div className="ui-modal ui-modal-md">
-          <div className="ui-modal-body !p-6 sm:!p-8">
-          <div className="animate-pulse">
-            <div className="h-6 bg-track rounded mb-4"></div>
-            <div className="h-4 bg-track rounded mb-2"></div>
-            <div className="h-4 bg-track rounded mb-2"></div>
-            <div className="h-4 bg-track rounded"></div>
-          </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const input = 'w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:opacity-60';
 
   return (
-    <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Transcript editor">
+    <div className="ui-modal-backdrop" role="dialog" aria-modal="true" aria-label="Customize transcript">
       <div className="ui-modal ui-modal-2xl ui-modal-tall">
-        {/* Header */}
-        <div className="bg-gradient-to-r from-brand-600 to-indigo-700 text-white px-4 py-4 sm:px-6 sm:py-5 flex-shrink-0">
+        <div className="bg-gradient-to-r from-brand-600 to-indigo-700 text-white px-4 py-4 sm:px-6 flex-shrink-0">
           <div className="ui-modal-header-row">
-            <div className="flex min-w-0 items-center gap-3">
-              <Edit3 className="w-6 h-6 sm:w-8 sm:h-8 shrink-0" />
-              <div className="min-w-0">
-                <h2 className="text-lg sm:text-xl font-bold">
-                  {transcript ? 'Edit Transcript' : 'Create Transcript'}
-                </h2>
-                <p className="text-purple-100 text-sm">Configure landlord remittance details</p>
-              </div>
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-xl font-bold">Customize transcript</h2>
+              <p className="text-sm text-indigo-100 truncate">{propertyName} · {monthLabel(month)}</p>
             </div>
-            
-            <div className="flex shrink-0 items-center gap-2">
-              {/* Month Navigation */}
-              <div className="flex items-center gap-1 bg-white/10 rounded-lg p-1">
-                <button
-                  onClick={() => navigateMonth('prev')}
-                  className="p-1 hover:bg-white/20 rounded transition-colors"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <span className="text-sm font-medium px-3 min-w-[96px] sm:min-w-[120px] text-center">
-                  {getMonthName(currentMonth)}
-                </span>
-                <button
-                  onClick={() => navigateMonth('next')}
-                  className="p-1 hover:bg-white/20 rounded transition-colors"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-              
-              <button
-                onClick={onClose}
-                aria-label="Close"
-                className="ui-modal-close !m-0 text-white hover:bg-white/20"
-              >
-                <X className="w-5 h-5" />
-              </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <MonthSwitcher month={month} onChange={setMonth} className="!bg-white/10 !border-white/20 [&_*]:!text-white" />
+              <button onClick={onClose} aria-label="Close" className="ui-modal-close !m-0 text-white hover:bg-white/20"><X className="w-5 h-5" /></button>
             </div>
           </div>
         </div>
 
-        {/* Content */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-8 space-y-6 sm:space-y-8">
-          {/* General Error */}
-          {errors.general && (
-            <div className="bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/25 rounded-lg p-4 flex items-center gap-3">
-              <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 flex-shrink-0" />
-              <p className="text-red-800 dark:text-red-300">{errors.general}</p>
-            </div>
-          )}
-
-          {/* Property Information */}
-          {property && (
-            <div className="bg-blue-50 dark:bg-blue-500/10 rounded-xl p-6">
-              <h3 className="text-lg font-bold text-ink mb-4 flex items-center gap-2">
-                <Building2 className="w-5 h-5" />
-                Property Information
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <span className="font-medium text-ink-soft">Property Name:</span>
-                  <div className="text-ink">{property.name}</div>
-                </div>
-                <div>
-                  <span className="font-medium text-ink-soft">Commission Rate:</span>
-                  <div className="text-ink">{property.agentCommissionRate}%</div>
-                </div>
-                <div>
-                  <span className="font-medium text-ink-soft">Billing Period:</span>
-                  <div className="text-ink">{getMonthName(currentMonth)}</div>
-                </div>
-                <div>
-                  <span className="font-medium text-ink-soft">Status:</span>
-                  <div className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${
-                    transcript 
-                      ? transcript.status === 'draft' ? 'bg-yellow-100 dark:bg-yellow-500/15 text-yellow-800 dark:text-yellow-300' :
-                        transcript.status === 'finalized' ? 'bg-blue-100 dark:bg-blue-500/15 text-blue-800 dark:text-blue-300' :
-                        transcript.status === 'sent' ? 'bg-green-100 dark:bg-green-500/15 text-green-800 dark:text-green-300' :
-                        'bg-surface-sunken text-ink'
-                      : 'bg-surface-sunken text-ink'
-                  }`}>
-                    {transcript ? (
-                      <>
-                        <CheckCircle className="w-3 h-3" />
-                        {transcript.status.charAt(0).toUpperCase() + transcript.status.slice(1)}
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle className="w-3 h-3" />
-                        New
-                      </>
-                    )}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6">
+          {loading ? <p className="py-16 text-center text-sm text-ink-muted">Loading…</p> : (
+            <div className="grid gap-5 lg:grid-cols-5">
+              <div className="lg:col-span-3 space-y-5">
+                {error && (
+                  <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 dark:bg-red-500/10 dark:border-red-500/25 p-3 text-sm text-red-700 dark:text-red-300">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" /> {error}
                   </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Landlord Information */}
-          <div className="bg-surface border border-line rounded-xl p-6">
-            <h3 className="text-lg font-bold text-ink mb-6 flex items-center gap-2">
-              <User className="w-5 h-5" />
-              Landlord Information
-            </h3>
-            
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div>
-                <label className="block text-sm font-medium text-ink-soft mb-2">
-                  Landlord Name *
-                </label>
-                <input
-                  type="text"
-                  value={formData.landlordName}
-                  onChange={(e) => setFormData({ ...formData, landlordName: e.target.value })}
-                  className={`w-full px-4 py-3 border rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all ${
-                    errors.landlordName ? 'border-red-500' : 'border-line'
-                  }`}
-                  placeholder="Enter landlord's full name"
-                />
-                {errors.landlordName && (
-                  <p className="text-red-500 text-sm mt-1">{errors.landlordName}</p>
                 )}
-              </div>
+                {locked && (
+                  <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 dark:bg-blue-500/10 dark:border-blue-500/25 p-3 text-sm text-blue-800 dark:text-blue-300">
+                    This transcript is {transcript!.status}, so it is read-only. Close this and use "Re-open to edit" on the Transcript tab.
+                  </div>
+                )}
 
-              <div>
-                <label className="block text-sm font-medium text-ink-soft mb-2">
-                  Contact Information
-                </label>
-                <div className="relative">
-                  <Phone className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-ink-faint" />
-                  <input
-                    type="text"
-                    value={formData.landlordContact}
-                    onChange={(e) => setFormData({ ...formData, landlordContact: e.target.value })}
-                    className="w-full pl-10 pr-4 py-3 border border-line rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
-                    placeholder="Phone number or email"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Utility Items */}
-          <div className="bg-surface border border-line rounded-xl p-6">
-            <h3 className="text-lg font-bold text-ink mb-6 flex items-center gap-2">
-              <Droplets className="w-5 h-5" />
-              Utility Charges
-            </h3>
-            
-            {utilityItems.length === 0 ? (
-              <div className="text-center py-8 text-ink-subtle">
-                <div className="flex justify-center gap-2 mb-4">
-                  <Droplets className="w-12 h-12 text-ink-faint" />
-                  <Zap className="w-12 h-12 text-ink-faint" />
-                </div>
-                <p className="text-lg font-medium mb-2">No Utility Charges</p>
-                <p className="text-sm">No water or power charges found for this billing period.</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {utilityItems.map((item) => (
-                  <div key={item.id} className="bg-surface-muted rounded-lg p-4">
-                    <div className="flex items-center gap-2 mb-4">
-                      {item.type === 'water' ? (
-                        <Droplets className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                      ) : (
-                        <Zap className="w-5 h-5 text-yellow-600 dark:text-yellow-400" />
-                      )}
-                      <span className="font-medium text-ink capitalize">{item.type} Charges</span>
+                <fieldset disabled={locked} className="space-y-5 min-w-0">
+                  <section className="rounded-xl border border-line bg-surface p-4 space-y-3">
+                    <h3 className="font-bold text-ink">Landlord</h3>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block text-sm font-medium text-ink-soft">Name *
+                        <input className={`${input} mt-1`} value={landlordName} onChange={(e) => setLandlordName(e.target.value)} placeholder="Landlord's full name" />
+                      </label>
+                      <label className="block text-sm font-medium text-ink-soft">Phone or email
+                        <input className={`${input} mt-1`} value={landlordContact} onChange={(e) => setLandlordContact(e.target.value)} placeholder="Used to send the transcript" />
+                      </label>
                     </div>
+                  </section>
 
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                      <div className="md:col-span-4">
-                        <label className="block text-sm font-medium text-ink-soft mb-2">
-                          Description *
-                        </label>
-                        <input
-                          type="text"
-                          value={item.description}
-                          onChange={(e) => updateUtilityItem(item.id, { description: e.target.value })}
-                          className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all ${
-                            errors[`utility-${item.id}-description`] ? 'border-red-500' : 'border-line'
-                          }`}
-                          placeholder={`${item.type.charAt(0).toUpperCase() + item.type.slice(1)} Charges`}
-                        />
-                        {errors[`utility-${item.id}-description`] && (
-                          <p className="text-red-500 text-xs mt-1">{errors[`utility-${item.id}-description`]}</p>
-                        )}
-                      </div>
+                  <BillsSwitch checked={includeBills} onChange={setIncludeBills} disabled={locked} billsCollected={preview?.totals.billsCollected ?? 0} />
+                  <label className="flex items-center gap-2 text-xs text-ink-muted">
+                    <input type="checkbox" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} />
+                    Use this bills choice for this property's new months too
+                  </label>
 
-                      <div className="md:col-span-3">
-                        <label className="block text-sm font-medium text-ink-soft mb-2">
-                          Amount *
-                        </label>
-                        <input
-                          type="number"
-                          value={item.amount}
-                          onChange={(e) => updateUtilityItem(item.id, { amount: Number(e.target.value) })}
-                          className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all ${
-                            errors[`utility-${item.id}-amount`] ? 'border-red-500' : 'border-line'
-                          }`}
-                          placeholder="0.00"
-                          min="0"
-                          step="0.01"
-                        />
-                        {errors[`utility-${item.id}-amount`] && (
-                          <p className="text-red-500 text-xs mt-1">{errors[`utility-${item.id}-amount`]}</p>
-                        )}
-                      </div>
-
-                      <div className="md:col-span-5">
-                        <label className="block text-sm font-medium text-ink-soft mb-2">
-                          Payment Responsibility
-                        </label>
-                        <div className="flex items-center gap-4">
-                          <label className="flex items-center gap-2">
-                            <input
-                              type="radio"
-                              name={`utility-${item.id}-responsibility`}
-                              checked={item.isRemittedToLandlord}
-                              onChange={() => updateUtilityItem(item.id, { isRemittedToLandlord: true })}
-                              className="text-purple-600 dark:text-purple-400 focus:ring-purple-500"
-                            />
-                            <span className="text-sm">Remit to Landlord</span>
-                          </label>
-                          <label className="flex items-center gap-2">
-                            <input
-                              type="radio"
-                              name={`utility-${item.id}-responsibility`}
-                              checked={!item.isRemittedToLandlord}
-                              onChange={() => updateUtilityItem(item.id, { isRemittedToLandlord: false })}
-                              className="text-purple-600 dark:text-purple-400 focus:ring-purple-500"
-                            />
-                            <span className="text-sm">Agent Pays</span>
-                          </label>
+                  <section className="rounded-xl border border-line bg-surface p-4 space-y-3">
+                    <div>
+                      <h3 className="font-bold text-ink">Agreed costs and extra lines</h3>
+                      <p className="text-xs text-ink-muted mt-0.5">Optional. Leave empty for the standard transcript: rent collected, less commission.</p>
+                    </div>
+                    {rows.length === 0 && <p className="text-sm text-ink-subtle py-2">Nothing added. The landlord receives the rent less commission{includeBills ? ', plus the bills collected' : ''}.</p>}
+                    {rows.map((r) => (
+                      <div key={r.key} className="rounded-lg bg-surface-muted p-3 space-y-2">
+                        <div className="grid gap-2 sm:grid-cols-12">
+                          <input aria-label="Description" className={`${input} sm:col-span-6`} placeholder="e.g. Letting fee, Plumber repair" value={r.description} onChange={(e) => update(r.key, { description: e.target.value })} />
+                          <input aria-label="Amount in KES" className={`${input} sm:col-span-3`} type="number" inputMode="decimal" min="0" step="0.01" placeholder="Amount" value={r.amount} onChange={(e) => update(r.key, { amount: e.target.value })} />
+                          <select aria-label="Type" className={`${input} sm:col-span-3`} value={r.kind} onChange={(e) => update(r.key, { kind: e.target.value as RowKind })}>
+                            {(Object.keys(KIND_LABEL) as RowKind[]).map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
+                          </select>
                         </div>
-                        <p className="text-xs text-ink-subtle mt-1">
-                          {item.isRemittedToLandlord 
-                            ? 'This amount will be added to landlord payment' 
-                            : 'This amount will be deducted as agent expense'
-                          }
-                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] text-ink-subtle">
+                            {r.kind === 'fee' ? 'Deducted from the landlord and counted as your income.' : r.kind === 'third' ? 'Deducted from the landlord; you pass it on to someone else.' : 'Added to what the landlord receives.'}
+                          </p>
+                          <button type="button" aria-label="Remove line" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))} className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-500/10"><Trash2 className="w-4 h-4" /></button>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+                    ))}
+                    <button type="button" onClick={() => setRows((rs) => [...rs, newRow('third')])} className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-line px-3 py-2 text-sm font-medium text-ink hover:bg-surface-muted">
+                      <Plus className="w-4 h-4" /> Add a line
+                    </button>
+                  </section>
 
-          {/* Custom Items */}
-          <div className="bg-surface border border-line rounded-xl p-6">
-            <div className="flex items-center justify-between mb-6">
-              <h3 className="text-lg font-bold text-ink flex items-center gap-2">
-                <Banknote className="w-5 h-5" />
-                Custom Items & Deductions
-              </h3>
-              <button
-                onClick={addCustomItem}
-                className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors"
-              >
-                <Plus className="w-4 h-4" />
-                Add Item
-              </button>
+                  <section className="rounded-xl border border-line bg-surface p-4">
+                    <label className="block text-sm font-bold text-ink">Note on the transcript
+                      <textarea className={`${input} mt-2 font-normal`} rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional message to the landlord" />
+                    </label>
+                  </section>
+                </fieldset>
+              </div>
+
+              <div className="lg:col-span-2">
+                <div className="lg:sticky lg:top-0 space-y-3">
+                  {preview ? <PayToLandlordCard view={preview} /> : <div className="rounded-2xl border border-line p-8 text-center text-sm text-ink-muted">Calculating…</div>}
+                  {preview && preview.totals.outstandingRent > 0 && (
+                    <p className="text-xs text-ink-muted">{formatKES(preview.totals.outstandingRent)} of rent is not collected yet. It is not deducted and not paid out; it joins the payout when it is collected.</p>
+                  )}
+                </div>
+              </div>
             </div>
-
-            {customItems.length === 0 ? (
-              <div className="text-center py-12 text-ink-subtle">
-                <Banknote className="w-16 h-16 text-ink-faint mx-auto mb-4" />
-                <p className="text-lg font-medium mb-2">No Custom Items</p>
-                <p className="text-sm">Add deductions, expenses, or other custom items to the transcript.</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {customItems.map((item, index) => (
-                  <div key={item.id} className="bg-surface-muted rounded-lg p-4">
-                    <div className="flex items-center gap-2 mb-4">
-                      <GripVertical className="w-4 h-4 text-ink-faint" />
-                      <span className="font-medium text-ink">Item {index + 1}</span>
-                      <button
-                        onClick={() => removeCustomItem(item.id)}
-                        className="ml-auto p-1 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/15 rounded"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                      <div className="md:col-span-5">
-                        <label className="block text-sm font-medium text-ink-soft mb-2">
-                          Description *
-                        </label>
-                        <input
-                          type="text"
-                          value={item.description}
-                          onChange={(e) => updateCustomItem(item.id, { description: e.target.value })}
-                          className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all ${
-                            errors[`item-${item.id}-description`] ? 'border-red-500' : 'border-line'
-                          }`}
-                          placeholder="e.g., Maintenance, Repairs, etc."
-                        />
-                        {errors[`item-${item.id}-description`] && (
-                          <p className="text-red-500 text-xs mt-1">{errors[`item-${item.id}-description`]}</p>
-                        )}
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <label className="block text-sm font-medium text-ink-soft mb-2">
-                          Amount *
-                        </label>
-                        <input
-                          type="number"
-                          value={item.amount}
-                          onChange={(e) => updateCustomItem(item.id, { amount: Number(e.target.value) })}
-                          className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all ${
-                            errors[`item-${item.id}-amount`] ? 'border-red-500' : 'border-line'
-                          }`}
-                          placeholder="0.00"
-                          min="0"
-                          step="0.01"
-                        />
-                        {errors[`item-${item.id}-amount`] && (
-                          <p className="text-red-500 text-xs mt-1">{errors[`item-${item.id}-amount`]}</p>
-                        )}
-                      </div>
-
-                      <div className="md:col-span-2">
-                        <label className="block text-sm font-medium text-ink-soft mb-2">
-                          Type
-                        </label>
-                        <select
-                          value={item.type}
-                          onChange={(e) => updateCustomItem(item.id, { 
-                            type: e.target.value as 'deductible' | 'income',
-                            isDeductible: e.target.value === 'deductible'
-                          })}
-                          className="w-full px-3 py-2 border border-line rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
-                        >
-                          <option value="deductible">Deduction</option>
-                          <option value="income">Income</option>
-                        </select>
-                      </div>
-
-                      <div className="md:col-span-2">
-                        <label className="block text-sm font-medium text-ink-soft mb-2">
-                          Category
-                        </label>
-                        <input
-                          type="text"
-                          value={item.category}
-                          onChange={(e) => updateCustomItem(item.id, { category: e.target.value })}
-                          className="w-full px-3 py-2 border border-line rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
-                          placeholder="Optional"
-                        />
-                      </div>
-                    </div>
-                    
-                    {/* Type explanation */}
-                    <div className="mt-2 text-xs text-ink-subtle">
-                      {item.type === 'deductible' ? (
-                        <span className="text-red-600 dark:text-red-400">
-                          ⚠️ This amount will be deducted from the landlord payment
-                        </span>
-                      ) : (
-                        <span className="text-green-600 dark:text-green-400">
-                          ✓ This amount will be added to the landlord payment
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Notes */}
-          <div className="bg-surface border border-line rounded-xl p-6">
-            <h3 className="text-lg font-bold text-ink mb-4 flex items-center gap-2">
-              <Calendar className="w-5 h-5" />
-              Additional Notes
-            </h3>
-            <textarea
-              value={formData.notes}
-              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-              rows={4}
-              className="w-full px-4 py-3 border border-line rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all resize-none"
-              placeholder="Add any additional notes or comments for the landlord..."
-            />
-          </div>
+          )}
         </div>
 
-        {/* Footer */}
-        <div className="ui-modal-footer bg-surface-muted">
-          <div className="flex flex-wrap gap-3 justify-end">
-            <button
-              onClick={onClose}
-              disabled={saving}
-              className="px-6 py-3 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted transition-colors disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className="flex items-center gap-2 px-6 py-3 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors disabled:opacity-50"
-            >
-              {saving ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Saving...
-                </>
-              ) : (
-                <>
-                  <Save className="w-4 h-4" />
-                  {transcript ? 'Update Transcript' : 'Create Transcript'}
-                </>
-              )}
-            </button>
-          </div>
+        <div className="flex-shrink-0 flex flex-wrap items-center justify-end gap-3 border-t border-line-soft bg-surface px-4 py-3 sm:px-6">
+          <button type="button" onClick={onClose} className="rounded-xl border border-line px-4 py-2.5 text-sm font-medium text-ink hover:bg-surface-muted">Cancel</button>
+          <button type="button" onClick={save} disabled={saving || loading || locked}
+            className="rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+            {saving ? 'Saving…' : transcript ? 'Save changes' : 'Create transcript'}
+          </button>
         </div>
       </div>
     </div>

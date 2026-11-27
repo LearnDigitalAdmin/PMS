@@ -1590,6 +1590,22 @@ private drawFinancialSummary(
     y -= isMainTotal ? 20 : 15;
   }
 
+  // Plain-language notes so the statement explains itself (the agent's own collection costs are never shown here).
+  const notes: string[] = ['Commission is charged on rent collected only, never on water, power or other bills.'];
+  if ((transcript.accountingVersion ?? 1) >= 2) {
+    notes.push(transcript.includeBills === false
+      ? 'Bills collected from tenants are not part of this statement.'
+      : 'Bills collected from tenants are included in the amount above.');
+    if ((transcript.outstandingRent ?? 0) > 0) {
+      notes.push(`Rent not yet collected for this month: KSh ${(transcript.outstandingRent ?? 0).toLocaleString()} (not deducted, not paid out).`);
+    }
+  }
+  y -= 4;
+  for (const line of notes) {
+    page.drawText(line, { x: 70, y, size: 8, font: regularFont, color: rgb(0.45, 0.45, 0.45) });
+    y -= 11;
+  }
+
   return y - 10;
 }
 

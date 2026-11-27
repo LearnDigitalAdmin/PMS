@@ -233,3 +233,42 @@ test('transcripts: landlord can write and read their own transcript mirror', asy
 test('transcripts: another landlord cannot write them', async () => {
   await assertFails(setDoc(doc(as('222'), 'users/111/transcripts/p1_2026-10'), { billingMonth: '2026-10' }));
 });
+
+
+// ---------------------------------------------------------------- accounting v2: the agent's own books
+const exp = (over = {}) => ({ uid: 'e1', userId: 111, propertyId: null, month: '2026-11', description: 'Office rent', amount: 20000, category: 'office', isRecurring: true, endsMonth: null, notes: '', deleted: false, contentKey: 'k', updatedAt: '2026-11-01T00:00:00.000Z', ...over });
+const inc = (over = {}) => ({ uid: 'i1', userId: 111, propertyId: null, month: '2026-11', incomeDate: null, source: 'consulting', description: 'Valuation', amount: 5000, notes: '', deleted: false, contentKey: 'k', updatedAt: '2026-11-01T00:00:00.000Z', ...over });
+test('finance: the owner writes and reads their own expense', async () => {
+  await assertSucceeds(setDoc(doc(as('111'), 'users/111/businessExpenses/e1'), exp()));
+  await assertSucceeds(getDoc(doc(as('111'), 'users/111/businessExpenses/e1')));
+});
+test('finance: the owner writes and reads their own external income', async () => {
+  await assertSucceeds(setDoc(doc(as('111'), 'users/111/externalIncomes/i1'), inc()));
+  await assertSucceeds(getDoc(doc(as('111'), 'users/111/externalIncomes/i1')));
+});
+test('finance: a stranger, another landlord and an operator can neither read nor write them', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), 'users/111/businessExpenses/e1'), exp()); });
+  for (const who of [anon(), as('zzz'), as('authB'), as('agentA')]) {
+    await assertFails(getDoc(doc(who, 'users/111/businessExpenses/e1')));
+    await assertFails(setDoc(doc(who, 'users/111/businessExpenses/e2'), exp({ uid: 'e2' })));
+    await assertFails(setDoc(doc(who, 'users/111/externalIncomes/i9'), inc({ uid: 'i9' })));
+  }
+});
+test('finance: there is no hard delete (a deletion is a tombstone)', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), 'users/111/businessExpenses/e1'), exp()); });
+  await assertFails(deleteDoc(doc(as('111'), 'users/111/businessExpenses/e1')));
+  await assertSucceeds(setDoc(doc(as('111'), 'users/111/businessExpenses/e1'), exp({ deleted: true })));
+});
+test('finance: bad data is refused (amount, month, category, unknown field, id mismatch)', async () => {
+  const w = (data, id = 'e1') => setDoc(doc(as('111'), `users/111/businessExpenses/${id}`), data);
+  await assertFails(w(exp({ amount: 0 })));
+  await assertFails(w(exp({ amount: -5 })));
+  await assertFails(w(exp({ amount: '100' })));
+  await assertFails(w(exp({ month: '2026-13' })));
+  await assertFails(w(exp({ month: 'Nov 2026' })));
+  await assertFails(w(exp({ category: 'gambling' })));
+  await assertFails(w(exp({ extra: 1 })));
+  await assertFails(w(exp({ uid: 'other' })));
+  await assertFails(w(exp({ description: '' })));
+  await assertFails(setDoc(doc(as('111'), 'users/111/externalIncomes/i1'), inc({ source: '' })));
+});

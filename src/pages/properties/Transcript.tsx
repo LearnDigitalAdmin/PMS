@@ -45,17 +45,8 @@ const Transcript: React.FC<TranscriptProps> = ({
       setLoading(true);
       setError(null);
 
-      // Try to get existing transcript for this month
-      const existingTranscripts = await reportsDatabase.getTranscriptsByProperty(propertyId, 12);
-      const monthTranscript = existingTranscripts.find(t => t.billingMonth === currentMonth);
-
-      if (monthTranscript) {
-        const transcriptWithDetails = await reportsDatabase.getTranscriptWithDetails(monthTranscript.id);
-        setTranscript(transcriptWithDetails);
-      } else {
-        // No transcript exists for this month
-        setTranscript(null);
-      }
+      // Keyed by property + month (never by a list position)
+      setTranscript(await reportsDatabase.getTranscriptForMonth(propertyId, currentMonth));
     } catch (error) {
       console.error('Error loading transcript:', error);
       setError('Failed to load transcript data');

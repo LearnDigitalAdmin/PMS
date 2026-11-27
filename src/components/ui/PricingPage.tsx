@@ -7,6 +7,7 @@ import { collection, getDocs } from 'firebase/firestore';
 import LegalLink from '../../pages/legal/LegalLink';
 import { initializeApp } from 'firebase/app';
 import { getFunctions, httpsCallable } from 'firebase/functions';
+import RentTransactionFees from './RentTransactionFees';
 import SmsPurchaseModal from '../../pages/sms/SmsPurchaseModal';
 
 interface PricingModalProps {
@@ -541,33 +542,6 @@ const PricingModal: React.FC<PricingModalProps> = ({
       ]
     },
     {
-      id: 'starter',
-      name: 'Starter',
-      popular: false,
-      color: 'bg-blue-50 dark:bg-blue-500/10 border-blue-200 dark:border-blue-500/25',
-      headerColor: 'bg-blue-100 dark:bg-blue-500/15',
-      buttonColor: 'bg-blue-600 hover:bg-blue-700',
-      offeringId: 'starter',
-      limits: {
-        properties: 3,
-        tenants: 30,
-        sync: false,
-        branding: 'Light footer branding',
-        support: 'Email'
-      },
-      features: [
-        { name: 'Up to 3 Properties', included: true },
-        { name: 'Up to 30 Tenants', included: true },
-        { name: 'Invoice Generation', included: true },
-        { name: 'Local Storage', included: true },
-        { name: 'WhatsApp/Email Sharing', included: true },
-        { name: 'Light Footer Branding', included: true, note: 'Minimal company promotion' },
-        { name: 'Basic Reports', included: true },
-        { name: 'Multi-device Sync', included: false },
-        { name: 'Custom Logo', included: false }
-      ]
-    },
-    {
       id: 'business',
       name: 'Business',
       popular: false,
@@ -632,14 +606,14 @@ const PricingModal: React.FC<PricingModalProps> = ({
       offeringId: 'enterprise',
       limits: {
         properties: '∞',
-        tenants: '∞',
+        tenants: 1000,
         sync: true,
         branding: 'Full white-label',
         support: 'Phone + WhatsApp'
       },
       features: [
         { name: 'Unlimited Properties', included: true },
-        { name: 'Unlimited Tenants', included: true },
+        { name: 'Up to 1,000 Tenants', included: true },
         { name: 'Full White-label Invoices', included: true },
         { name: 'Automated WhatsApp Notifications', included: true },
         { name: 'Automated SMS Notifications (Coming on Jan 2026)', included: true },
@@ -1307,6 +1281,10 @@ const PricingModal: React.FC<PricingModalProps> = ({
                       </div>
                     );
                   })}
+                </div>
+
+                <div className="mb-6">
+                  <RentTransactionFees tone="app" currentTier={currentPlan} />
                 </div>
 
                 <div className="bg-gradient-to-r from-yellow-50 dark:from-yellow-500/10 to-orange-50 dark:to-orange-500/10 rounded-xl p-4 md:p-6 mb-6">

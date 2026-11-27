@@ -1,7 +1,8 @@
 // Database.tsx - Complete SQLite Database Implementation with Transaction Fixes
 import { type capSQLiteChanges } from '@capacitor-community/sqlite';
 //import SQLiteConnectionManager from './Initializer';SQLiteDBConnection, t
-import { db, USER_LIMITS, firebaseSyncService, type UserTier, type UserType } from './FirebaseSync';
+import { db, USER_LIMITS, type UserTier, type UserType } from './FirebaseSync';
+import { syncCoordinator } from '../sync/SyncCoordinator';
 import { deleteDoc, doc } from 'firebase/firestore';
 import { tables } from './Tables';
 import { checkSafaricomPhone } from '../../utils/safaricom';
@@ -550,15 +551,24 @@ private async assertUnitCapacity(propertyId: number, adding: number): Promise<vo
   }
 }
 
-/** Live sync: push what just changed, without blocking the UI. Online users on plans with cloud storage only. */
+/**
+ * Live sync, online first: the change is saved locally, remembered in the outbox, and pushed right away when online. If the
+ * push cannot happen (offline, a failed request) it stays in the outbox and is retried until it succeeds, so nothing is lost
+ * and nothing waits for a timer. Plans without cloud storage stay on the device.
+ */
 private liveSync(propertyId: number, only: { unitIds?: number[]; tenantId?: number; invoiceId?: number } = {}): void {
-  if (!navigator.onLine) return;
   void (async () => {
     try {
       const property = await this.getPropertyById(propertyId);
-      if (property) await firebaseSyncService.pushLive(property.userId, propertyId, only);
+      if (!property) return;
+      await syncCoordinator.submit(property.userId, {
+        kind: 'live',
+        key: `${propertyId}:t${only.tenantId ?? ''}:i${only.invoiceId ?? ''}:u${(only.unitIds ?? []).join(',')}`,
+        propertyId,
+        payload: only,
+      });
     } catch (error) {
-      console.warn('Live sync skipped:', error);
+      console.warn('Live sync could not be queued:', error);
     }
   })();
 }
@@ -1621,9 +1631,22 @@ public async canCreateTenant(propertyId: number): Promise<{ allowed: boolean; re
   }
 
   const limits = USER_LIMITS[user.tier] || USER_LIMITS.free;
-  
+
+  // The plan's TOTAL tenant cap (Enterprise: 1,000) applies across all the user's properties, whatever the per-property limit is.
+  if (limits.totalTenants !== -1) {
+    const totalResult = await this.db!.query(
+      `SELECT COUNT(*) AS count FROM tenants t JOIN properties p ON t.property_id = p.id
+        WHERE p.user_id = ? AND t.is_restricted = 0 AND p.is_restricted = 0`,
+      [property.userId]
+    );
+    const total = Number(totalResult.values?.[0]?.count) || 0;
+    if (total >= limits.totalTenants) {
+      return { allowed: false, reason: `Your ${user.tier.charAt(0).toUpperCase() + user.tier.slice(1)} plan allows ${limits.totalTenants.toLocaleString('en-KE')} tenants in total (you have ${total.toLocaleString('en-KE')}).` };
+    }
+  }
+
   if (limits.tenantsPerProperty === -1) {
-    return { allowed: true, reason: 'Unlimited tenants allowed' };
+    return { allowed: true, reason: 'Within the plan\'s tenant limit' };
   }
 
   // Count ONLY non-restricted tenants
@@ -1737,9 +1760,9 @@ async getDashboardData(userId: number, propertyId?: number, month?: string): Pro
     //    "Unpaid" is every invoice that is not fully paid (partial payments stay due, as in invoiceStatus()).
     const invoiceResult = await this.db!.query(
       `SELECT
-         SUM(CASE WHEN i.is_paid = 1 OR i.amount_paid > 0 THEN i.total_amount ELSE 0 END) AS monthly_revenue,
+         SUM(MIN(MAX(i.amount_paid, 0), i.total_amount)) AS monthly_revenue,
          SUM(i.arrears) AS total_arrears,
-         SUM(CASE WHEN i.is_paid = 1 OR i.amount_paid > 0 THEN i.rent_amount ELSE 0 END) AS rent_collected,
+         SUM(MIN(MAX(i.amount_paid, 0), i.rent_amount)) AS rent_collected,
          COUNT(CASE WHEN i.is_paid = 1 THEN 1 END) AS paid_invoices,
          COUNT(CASE WHEN i.is_paid = 0 THEN 1 END) AS unpaid_invoices
        FROM invoices i
@@ -1750,10 +1773,11 @@ async getDashboardData(userId: number, propertyId?: number, month?: string): Pro
     );
     const invRow = invoiceResult.values?.[0] || {};
 
-    // Net monthly revenue (revenue minus arrears)
-    const grossRevenue = invRow.monthly_revenue || 0;
+    // What was actually COLLECTED (money received, capped at each invoice's total). Arrears are what is still owed, shown
+    // separately: subtracting them from collected money would count the unpaid twice. Rent collected is rent-first, like
+    // the accounting engine (src/services/accounting), so commission shown on the property page is on rent really received.
+    const netMonthlyRevenue = invRow.monthly_revenue || 0;
     const totalArrears = invRow.total_arrears || 0;
-    const netMonthlyRevenue = Math.max(0, grossRevenue - totalArrears);
 
     // Occupancy is measured in UNITS: occupied units out of the unit capacity of the properties in scope.
     const totalUnits = propRow.total_units || 0;
@@ -1763,7 +1787,7 @@ async getDashboardData(userId: number, propertyId?: number, month?: string): Pro
     return {
       totalProperties: propRow.total_properties || 0,
       totalTenants: tenantRow.total_tenants || 0,
-      monthlyRevenue: netMonthlyRevenue, // net of arrears
+      monthlyRevenue: netMonthlyRevenue, // collected (arrears are reported on their own)
       rentCollected: invRow.rent_collected || 0,
       totalArrears: totalArrears,
       paidInvoices: invRow.paid_invoices || 0,

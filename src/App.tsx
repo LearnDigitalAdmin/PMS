@@ -3,7 +3,8 @@ import React, { useState, useEffect, Suspense, useCallback, useRef } from 'react
 import { BrowserRouter as Router, Routes, Route, Navigate, NavLink } from 'react-router-dom';
 import PWAPrompts from './pwa/PWAPrompts';
 import InstallButton from './pwa/InstallButton';
-import { Home, Building, FileText, User as UserIcon, Wifi, WifiOff, Crown, AlertCircle, Banknote, MessageSquare, Settings as SettingsIcon, LifeBuoy, FileCheck2 } from 'lucide-react';
+import SyncChip from './components/ui/SyncChip';
+import { Home, Building, FileText, User as UserIcon, Crown, AlertCircle, Banknote, MessageSquare, Settings as SettingsIcon, LifeBuoy, FileCheck2 } from 'lucide-react';
 import { database } from './services/database/Database';
 import { firebaseSyncService } from './services/database/FirebaseSync';
 import Dashboard from './pages/Dashboard';
@@ -83,46 +84,6 @@ const StatusBar = () => {
   const { user } = useAuth();
   const { tokens: smsCredits } = useSmsTokens(user!.id);
   const { info } = useSubscriptionInfo(user?.id);
-  const [syncStatus, setSyncStatus] = useState<{
-    lastSync: string;
-    isOnline: boolean;
-    syncInProgress: boolean;
-  }>({
-    lastSync: 'Never',
-    isOnline: navigator.onLine,
-    syncInProgress: false
-  });
-
-  useEffect(() => {
-    const updateOnlineStatus = () => {
-      setSyncStatus(prev => ({ ...prev, isOnline: navigator.onLine }));
-    };
-
-    window.addEventListener('online', updateOnlineStatus);
-    window.addEventListener('offline', updateOnlineStatus);
-
-    // Update sync status periodically
-    const interval = setInterval(async () => {
-      if (user) {
-        try {
-          const status = await firebaseSyncService.getSyncStatus(user.id);
-          setSyncStatus(prev => ({
-            ...prev,
-            lastSync: status.lastUploadTime,
-            syncInProgress: status.syncInProgress
-          }));
-        } catch (error) {
-          console.error('Failed to get sync status:', error);
-        }
-      }
-    }, 30000); // Update every 30 seconds
-
-    return () => {
-      window.removeEventListener('online', updateOnlineStatus);
-      window.removeEventListener('offline', updateOnlineStatus);
-      clearInterval(interval);
-    };
-  }, [user]);
 
   if (!user) return null;
 
@@ -178,32 +139,7 @@ const StatusBar = () => {
       
       <div className="flex items-center gap-3 flex-shrink-0 md:gap-4">
         <InstallButton tone="bar" />
-        {user.storage && (
-          <>
-            {syncStatus.syncInProgress ? (
-              <div className="flex items-center space-x-1">
-                <div className="w-2 h-2 bg-yellow-300 md:bg-amber-500 rounded-full animate-pulse"></div>
-                <span>Syncing...</span>
-              </div>
-            ) : (
-              <span className="text-xs opacity-75 md:text-ink-subtle md:opacity-100">
-                Last sync: {syncStatus.lastSync === 'Never' ? 'Never' : 
-                  new Date(syncStatus.lastSync).toLocaleTimeString()}
-              </span>
-            )}
-          </>
-        )}
-        
-        <div className="flex items-center space-x-1">
-          {syncStatus.isOnline ? (
-            <Wifi className="w-3 h-3 text-green-300 md:h-3.5 md:w-3.5 md:text-emerald-500" />
-          ) : (
-            <WifiOff className="w-3 h-3 text-red-300 md:h-3.5 md:w-3.5 md:text-red-500" />
-          )}
-          <span className="text-xs">
-            {syncStatus.isOnline ? 'Online' : 'Offline'}
-          </span>
-        </div>
+        <SyncChip />
       </div>
     </div>
   );

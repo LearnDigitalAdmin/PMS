@@ -27,6 +27,8 @@ import {
   deleteObject 
 } from 'firebase/storage';
 import { database } from '../database/Database';
+import { accountingService } from './AccountingService';
+import { syncCoordinator } from '../sync/SyncCoordinator';
 import { generateInvoicePDF } from '../pdf/PDFService';
 import type { User, Property, Tenant } from '../database/Database';
 import { integrateWithFirebaseSync } from '../screening/TenantScreeningService';
@@ -100,14 +102,17 @@ const storage = getStorage(app);
 export const functions = getFunctions(app, "africa-south1");
 
 // User tier limits
-export const USER_LIMITS = {
+export const USER_LIMITS: Record<UserTier, { properties: number; tenantsPerProperty: number; totalTenants: number; storage: boolean }> = {
   free: { properties: 1, tenantsPerProperty: 5, totalTenants: 5, storage: false },
+  // `low` is the retired STARTER plan. It is no longer sold (see PricingPage / marketingContent), but accounts that already
+  // have it keep these limits until their plan ends, so nothing is taken away mid-term. Its rent fee is the Free rate.
   low: { properties: 3, tenantsPerProperty: 10, totalTenants: 30, storage: false },
   business: { properties: 9, tenantsPerProperty: 14, totalTenants: 126, storage: true },
   solo: { properties: 1, tenantsPerProperty: 20, totalTenants: 20, storage: true },
   pro: { properties: 16, tenantsPerProperty: 20, totalTenants: 300, storage: true },
-  enterprise: { properties: -1, tenantsPerProperty: -1, totalTenants: -1, storage: true }
-} as const;
+  // Enterprise: unlimited properties, but at most 1,000 tenants (= 1,000 units) in total across them.
+  enterprise: { properties: -1, tenantsPerProperty: -1, totalTenants: 1000, storage: true }
+};
 
 export type UserType = 'free' | 'paid';
 export type UserTier = 'free' | 'low' | 'business' | 'solo' | 'pro' | 'enterprise';
@@ -171,6 +176,8 @@ setupTransactionListener(userId: number): void {
           // Only process SUCCESS transactions
           if (data.status === 'success' && data.invoiceId) {
             try {
+              // Accounting: record this platform payment with the exact fees PAY fixed for it (idempotent, by reference).
+              await accountingService.ingestTransaction(userId, change.doc.id, data);
               await this.processSuccessfulTransaction(userId, data);
               hasUpdates = true;
             } catch (error) {
@@ -291,6 +298,8 @@ private async syncPendingTransactions(userId: number): Promise<number> {
     }
 
     let processedCount = 0;
+    // Accounting: (re)record every platform payment with its exact fees; idempotent, so safe on every reconnect.
+    for (const d of snapshot.docs) await accountingService.ingestTransaction(userId, d.id, d.data());
     const collected = await this.collectedByInvoice(userId);
 
     for (const [invoiceId, paystackCollected] of collected) {
@@ -375,8 +384,8 @@ private async runInitializeForUser(userId: number): Promise<SyncStatus> {
     // Setup transaction listener
     this.setupTransactionListener(userId);
     
-    // Start scheduled uploads
-    this.startUploadScheduling(userId);
+    // Online-first sync: pushes every change at once, queues it when offline, and re-syncs on reconnect / resume / heartbeat.
+    syncCoordinator.start(userId);
     
     // Integrate with tenant screening
     integrateWithFirebaseSync(userId);
@@ -402,6 +411,7 @@ private async runInitializeForUser(userId: number): Promise<SyncStatus> {
  * Updated cleanup to remove transaction listeners
  */
 cleanup(userId?: number): void {
+  syncCoordinator.stop();
   if (userId) {
     this.removeUserListener(userId);
     this.removeTransactionListener(userId);
@@ -463,6 +473,14 @@ cleanup(userId?: number): void {
       // 3. Invoices last (depend on tenants and properties)
       const invoicesResult = await this.downloadInvoices(userId);
       console.log(`✅ Downloaded ${invoicesResult} invoices`);
+
+      // 4. Expenses and external income (independent of the rent data)
+      try {
+        const financeResult = await this.downloadFinance(userId);
+        console.log(`✅ Downloaded ${financeResult} finance rows`);
+      } catch (error) {
+        console.warn('Finance download skipped:', error);
+      }
 
       // Clean up orphans after download
       await this.purgeOrphans(userId);
@@ -1192,6 +1210,12 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
       console.warn('Transcript sync skipped:', error);
     }
 
+    try {
+      await this.uploadFinance(userId, batchManager);
+    } catch (error) {
+      console.warn('Finance sync skipped:', error);
+    }
+
     await batchManager.commitAll();
     console.log('✅ Upload complete');
   }
@@ -1356,8 +1380,8 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
    * property-month that has transcript lines is mirrored to users/{userId}/transcripts/{propertyId}_{YYYY-MM}.
    * Totals use the PMS rule: net = income lines - deduction lines. A doc is rewritten only when its content changed.
    */
-  private async uploadTranscripts(userId: number, batchManager: SafeBatchManager): Promise<void> {
-    const properties = await this.getFilteredPropertiesForSync(userId);
+  private async uploadTranscripts(userId: number, batchManager: SafeBatchManager, only?: { propertyId: number; month: string }): Promise<void> {
+    const properties = (await this.getFilteredPropertiesForSync(userId)).filter(p => !only || p.id === only.propertyId);
 
     for (const property of properties) {
       const monthsResult = await database.db!.query(
@@ -1367,9 +1391,10 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
       for (const monthRow of monthsResult.values || []) {
         const month = String(monthRow.billing_month);
         if (!/^\d{4}-\d{2}$/.test(month)) continue;
+        if (only && month !== only.month) continue;
 
         const itemsResult = await database.db!.query(
-          `SELECT description, amount, type, category, is_deductible, sort_order
+          `SELECT description, amount, type, category, is_deductible, sort_order, COALESCE(source, 'manual') AS source
              FROM transcript_items WHERE property_id = ? AND billing_month = ? ORDER BY sort_order, id`,
           [property.id, month]
         );
@@ -1379,7 +1404,8 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
           type: String(r.type ?? 'custom'),
           category: String(r.category ?? ''),
           isDeductible: Boolean(r.is_deductible),
-          sortOrder: Number(r.sort_order) || 0
+          sortOrder: Number(r.sort_order) || 0,
+          source: String(r.source ?? 'manual')
         }));
 
         const sum = (pick: (i: (typeof items)[number]) => boolean) =>
@@ -1392,12 +1418,13 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
           totalPowerCharges: sum(i => i.type === 'power'),
           totalIncome,
           totalDeductibles,
-          agentCommission: sum(i => i.isDeductible && i.description.toLowerCase().includes('commission')),
+          // only the generated commission line: an agent's own manual line that happens to say "commission" is a different thing
+          agentCommission: sum(i => i.isDeductible && i.source === 'auto' && i.description.toLowerCase().includes('commission')),
           netAmountToLandlord: Math.round((totalIncome - totalDeductibles) * 100) / 100
         };
 
         const summaryResult = await database.db!.query(
-          `SELECT status, landlord_name, notes FROM monthly_transcripts WHERE property_id = ? AND billing_month = ?`,
+          `SELECT status, landlord_name, notes, include_bills, outstanding_rent, accounting_version FROM monthly_transcripts WHERE property_id = ? AND billing_month = ?`,
           [property.id, month]
         );
         const summary: any = summaryResult.values?.[0] || {};
@@ -1407,7 +1434,12 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
           notes: summary.notes ? String(summary.notes) : null,
           agentCommissionRate: property.agentCommissionRate,
           items,
-          ...totals
+          ...totals,
+          // Accounting v2 facts the landlord may see. The agent's collection costs are deliberately NOT here: they come out of
+          // the agent's commission and are none of the landlord's business.
+          accountingVersion: Number(summary.accounting_version) || 1,
+          includeBills: summary.include_bills === null || summary.include_bills === undefined ? true : Number(summary.include_bills) === 1,
+          outstandingRent: Number(summary.outstanding_rent) || 0
         };
         const contentKey = JSON.stringify(content);
 
@@ -1843,6 +1875,8 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
     console.log('🔄 Starting full sync...');
     
     try {
+      // Push what was changed on this device BEFORE pulling, so a pull can never overwrite an unsent local change.
+      await syncCoordinator.flush();
       await this.performDownloadSync(userId, 'signin');
       
       if (this.shouldPerformScheduledUpload()) {
@@ -1869,9 +1903,9 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
    * Only for online users on plans with cloud storage (free and starter stay offline).
    */
   async pushLive(userId: number, propertyId: number, only: { unitIds?: number[]; tenantId?: number; invoiceId?: number } = {}): Promise<void> {
-    if (!navigator.onLine) return;
     const user = await database.getUserById(userId);
-    if (!user || USER_LIMITS[user.tier as keyof typeof USER_LIMITS]?.storage !== true) return;
+    if (!this.hasCloudStorage(user)) return;
+    if (!navigator.onLine) throw new Error('offline');   // the coordinator keeps the change and retries when the connection is back
 
     const batchManager = new SafeBatchManager();
     await this.uploadProperties(userId, batchManager, { propertyId, unitIds: only.unitIds });
@@ -1880,37 +1914,120 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
     await batchManager.commitAll();
   }
 
+  // ==================== ACCOUNTING: TRANSCRIPT + FINANCE SYNC ====================
+
+  private hasCloudStorage(user: User | null): user is User {
+    return !!user && USER_LIMITS[user.tier as keyof typeof USER_LIMITS]?.storage === true;
+  }
+
+  // The three push methods below are EXECUTORS: they do the push or throw. They never decide when to run or retry; that is
+  // the SyncCoordinator's job (it keeps the change in the outbox until an executor succeeds).
+
+  /** Mirror one property-month statement (Landlord Watch reads it). */
+  async pushTranscript(userId: number, propertyId: number, month: string): Promise<void> {
+    const user = await database.getUserById(userId);
+    if (!this.hasCloudStorage(user)) return;
+    if (!navigator.onLine) throw new Error('offline');
+    const batchManager = new SafeBatchManager();
+    await this.uploadTranscripts(userId, batchManager, { propertyId, month });
+    await batchManager.commitAll();
+  }
+
+  /** Push one expense or external-income row (or all of them when `uid` is omitted). */
+  async pushFinance(userId: number, kind: 'expense' | 'income', uid?: string): Promise<void> {
+    const user = await database.getUserById(userId);
+    if (!this.hasCloudStorage(user)) return;
+    if (!navigator.onLine) throw new Error('offline');
+    const batchManager = new SafeBatchManager();
+    await this.uploadFinance(userId, batchManager, kind, uid);
+    await batchManager.commitAll();
+  }
+
+  private financeSpec(kind: 'expense' | 'income') {
+    return kind === 'expense'
+      ? { table: 'business_expenses', coll: 'businessExpenses' }
+      : { table: 'external_incomes', coll: 'externalIncomes' };
+  }
+
+  /** Stable content of a finance row (no timestamps): equal content = nothing to sync, which also stops two devices ping-ponging. */
+  private financeContent(kind: 'expense' | 'income', r: any): Record<string, unknown> {
+    return kind === 'expense'
+      ? { propertyId: r.property_id ?? null, month: String(r.month), description: String(r.description), amount: Number(r.amount), category: String(r.category), isRecurring: Number(r.is_recurring) === 1, endsMonth: r.ends_month ?? null, notes: String(r.notes ?? ''), deleted: Number(r.deleted) === 1 }
+      : { propertyId: r.property_id ?? null, month: String(r.month), incomeDate: r.income_date ?? null, source: String(r.source), description: String(r.description), amount: Number(r.amount), notes: String(r.notes ?? ''), deleted: Number(r.deleted) === 1 };
+  }
+
+  private async uploadFinance(userId: number, batchManager: SafeBatchManager, kind?: 'expense' | 'income', uid?: string): Promise<void> {
+    for (const k of (kind ? [kind] : ['expense', 'income']) as Array<'expense' | 'income'>) {
+      const { table, coll } = this.financeSpec(k);
+      const rows = await database.db!.query(
+        `SELECT * FROM ${table} WHERE user_id = ?${uid ? ' AND uid = ?' : ''}`,
+        uid ? [userId, uid] : [userId]
+      );
+      for (const r of rows.values || []) {
+        if (!r.uid) continue;
+        const content = this.financeContent(k, r);
+        const contentKey = JSON.stringify(content);
+        const ref = doc(db, 'users', userId.toString(), coll, String(r.uid));
+        const existing = await getDoc(ref);
+        if (existing.exists() && existing.data()?.contentKey === contentKey) continue;
+        batchManager.addOperation((batch) => {
+          batch.set(ref, {
+            ...content, uid: String(r.uid), userId, contentKey,
+            updatedAt: new Date().toISOString(), lastSyncTime: serverTimestamp(),
+          });
+        }, `${k} ${r.uid}`, existing.exists() ? 'UPDATE' : 'CREATE');
+      }
+    }
+  }
+
+  /** Pull expenses and external income from the cloud. A local row changed more recently than the cloud copy is kept. */
+  private async downloadFinance(userId: number): Promise<number> {
+    const EXPENSE_CATEGORIES = ['office', 'marketing', 'maintenance', 'utilities', 'transport', 'professional', 'insurance', 'software', 'legal', 'other'];
+    const toMs = (v: unknown): number => { const t = new Date(String(v ?? '').replace(' ', 'T') + (String(v ?? '').includes('T') ? '' : 'Z')).getTime(); return Number.isNaN(t) ? 0 : t; };
+    let applied = 0;
+    for (const k of ['expense', 'income'] as const) {
+      const { table, coll } = this.financeSpec(k);
+      const snapshot = await getDocs(collection(db, 'users', userId.toString(), coll));
+      for (const d of snapshot.docs) {
+        const c: any = d.data();
+        const uid = String(c.uid ?? d.id);
+        const local = await database.db!.query(`SELECT * FROM ${table} WHERE uid = ?`, [uid]);
+        const row: any = local.values?.[0];
+        if (row && JSON.stringify(this.financeContent(k, row)) === c.contentKey) continue;           // already identical
+        if (row && toMs(row.updated_at) > toMs(c.updatedAt) + 1000) continue;                         // ours is newer: it will upload
+        if (!(Number(c.amount) > 0) || !/^\d{4}-\d{2}$/.test(String(c.month ?? ''))) continue;
+        const propertyId = c.propertyId ?? null;
+        if (k === 'expense') {
+          const category = EXPENSE_CATEGORIES.includes(String(c.category)) ? String(c.category) : 'other';
+          if (row) {
+            await database.db!.run(`UPDATE ${table} SET property_id = ?, month = ?, description = ?, amount = ?, category = ?, is_recurring = ?, ends_month = ?, notes = ?, deleted = ? WHERE uid = ?`,
+              [propertyId, c.month, c.description, c.amount, category, c.isRecurring ? 1 : 0, c.endsMonth ?? null, c.notes ?? '', c.deleted ? 1 : 0, uid]);
+          } else {
+            await database.db!.run(`INSERT INTO ${table} (uid, user_id, property_id, month, description, amount, category, is_recurring, ends_month, notes, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [uid, userId, propertyId, c.month, c.description, c.amount, category, c.isRecurring ? 1 : 0, c.endsMonth ?? null, c.notes ?? '', c.deleted ? 1 : 0]);
+          }
+        } else if (row) {
+          await database.db!.run(`UPDATE ${table} SET property_id = ?, month = ?, income_date = ?, source = ?, description = ?, amount = ?, notes = ?, deleted = ? WHERE uid = ?`,
+            [propertyId, c.month, c.incomeDate ?? null, c.source, c.description, c.amount, c.notes ?? '', c.deleted ? 1 : 0, uid]);
+        } else {
+          await database.db!.run(`INSERT INTO ${table} (uid, user_id, property_id, month, income_date, source, description, amount, notes, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [uid, userId, propertyId, c.month, c.incomeDate ?? null, c.source, c.description, c.amount, c.notes ?? '', c.deleted ? 1 : 0]);
+        }
+        applied++;
+      }
+    }
+    return applied;
+  }
+
   async forceUpload(userId: number): Promise<SyncStatus> {
     return this.performSafeUploadSync(userId, 'manual');
   }
 
   // ==================== SCHEDULING ====================
 
+  /** Kept for existing callers: the old 12-hour timer is gone, the SyncCoordinator (online first) does this job now. */
   startUploadScheduling(userId: number): void {
-    const existing = this.uploadScheduleTimers.get(userId);
-    if (existing) clearTimeout(existing);
-
-    const scheduleNext = () => {
-      const nextTime = this.calculateNextUploadTime();
-      const msUntil = nextTime.getTime() - Date.now();
-      
-      const timer = setTimeout(async () => {
-        try {
-          if (navigator.onLine && this.shouldPerformScheduledUpload()) {
-            await this.performSafeUploadSync(userId, 'scheduled');
-          }
-          scheduleNext();
-        } catch (error) {
-          console.error('❌ Scheduled upload failed:', error);
-          scheduleNext();
-        }
-      }, msUntil);
-      
-      this.uploadScheduleTimers.set(userId, timer);
-    };
-
-    scheduleNext();
-    localStorage.setItem(this.UPLOAD_SCHEDULE_KEY, 'true');
+    syncCoordinator.start(userId);
   }
 
   stopUploadScheduling(userId: number): void {

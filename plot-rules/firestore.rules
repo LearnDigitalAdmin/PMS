@@ -193,6 +193,48 @@ service cloud.firestore {
         allow create, update, delete: if isLandlord(userId) || managesAsset(userId);
       }
 
+      // ---- users/{userId}/businessExpenses/{uid} and externalIncomes/{uid} ----
+      // The agent's own books (accounting v2), synced by the PMS app. PRIVATE TO THE OWNER: unlike transcripts, an operator
+      // (managesAsset) has no business reading an agent's expenses or income. Doc id = the row's cross-device `uid`.
+      // No hard delete: a deletion is written as `deleted: true` (a tombstone) so it reaches the agent's other devices.
+      function validMonth(m) {
+        return m is string && m.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+      }
+      function validMoney(a) {
+        return a is number && a > 0 && a < 1000000000;
+      }
+      function validFinanceText(t, max) {
+        return t is string && t.size() > 0 && t.size() <= max;
+      }
+      match /businessExpenses/{docId} {
+        allow read: if isLandlord(userId);
+        allow create, update: if isLandlord(userId)
+          && request.resource.data.keys().hasOnly(['uid', 'userId', 'propertyId', 'month', 'description', 'amount', 'category',
+                                                    'isRecurring', 'endsMonth', 'notes', 'deleted', 'contentKey', 'updatedAt', 'lastSyncTime'])
+          && request.resource.data.keys().hasAll(['uid', 'month', 'description', 'amount', 'category', 'deleted'])
+          && request.resource.data.uid == docId
+          && validMonth(request.resource.data.month)
+          && validMoney(request.resource.data.amount)
+          && validFinanceText(request.resource.data.description, 300)
+          && request.resource.data.category in ['office', 'marketing', 'maintenance', 'utilities', 'transport', 'professional', 'insurance', 'software', 'legal', 'other']
+          && request.resource.data.deleted is bool;
+        allow delete: if false;
+      }
+      match /externalIncomes/{docId} {
+        allow read: if isLandlord(userId);
+        allow create, update: if isLandlord(userId)
+          && request.resource.data.keys().hasOnly(['uid', 'userId', 'propertyId', 'month', 'incomeDate', 'source', 'description', 'amount',
+                                                    'notes', 'deleted', 'contentKey', 'updatedAt', 'lastSyncTime'])
+          && request.resource.data.keys().hasAll(['uid', 'month', 'source', 'description', 'amount', 'deleted'])
+          && request.resource.data.uid == docId
+          && validMonth(request.resource.data.month)
+          && validMoney(request.resource.data.amount)
+          && validFinanceText(request.resource.data.description, 300)
+          && validFinanceText(request.resource.data.source, 60)
+          && request.resource.data.deleted is bool;
+        allow delete: if false;
+      }
+
       // ---- server-written, owner may read ----------------------------------
       match /topup-history/{ref} {
         allow read: if isLandlord(userId);
