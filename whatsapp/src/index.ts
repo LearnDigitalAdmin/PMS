@@ -1,6 +1,7 @@
 // functions/src/index.ts - TypeScript Version with South Africa Region
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
-import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { onTaskDispatched } from 'firebase-functions/v2/tasks';
+import { JOB_QUEUE } from './jobQueue';
 import { CallableRequest, HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
@@ -1776,11 +1777,10 @@ export const paystackWebhook = onCall({
   }
 });
 
-export const checkExpiredSubscriptions = onSchedule(
+// Runs Mondays 08:00 Nairobi (when: PAY functions/src/scheduler/registry.ts, triggered by PAY's schedulerHub).
+export const jobCheckExpiredSubscriptions = onTaskDispatched(
   {
-    schedule: "0 8 * * 1",
-    timeZone: "Africa/Nairobi",
-    region: "us-central1",
+    ...JOB_QUEUE,
     //memory: "512MiB",
   },
   async (event) => {
@@ -1821,11 +1821,10 @@ export const checkExpiredSubscriptions = onSchedule(
   }
 );
 
-export const sendSubscriptionReminders = onSchedule(
+// Runs daily 09:00 Nairobi (when: PAY functions/src/scheduler/registry.ts, triggered by PAY's schedulerHub).
+export const jobSendSubscriptionReminders = onTaskDispatched(
   {
-    schedule: "0 9 * * *",
-    timeZone: "Africa/Nairobi",
-    region: "us-central1",
+    ...JOB_QUEUE,
     //memory: "512MiB",
   },
   async (event) => {
@@ -3161,11 +3160,9 @@ export const processInvoiceNotifications = onDocumentWritten({
     }
 });
 
-// Scheduled function to check for overdue invoices
-export const checkOverdueInvoices = onSchedule({
-    schedule: '0 9 * * *',
-    timeZone: 'Africa/Nairobi',
-    region: 'us-central1'
+// Job: check for overdue invoices. Runs daily 09:00 Nairobi (when: PAY functions/src/scheduler/registry.ts, triggered by PAY's schedulerHub).
+export const jobCheckOverdueInvoices = onTaskDispatched({
+    ...JOB_QUEUE
 }, async () => {
     console.log('Starting daily overdue check with flattened structure in South Africa...');
     
@@ -3274,5 +3271,5 @@ const deskSmsWiring: DeskSmsWiring = {
   secrets: BUNDLE_SECRETS,
 };
 export const deskdelegate = createDeskdelegate(deskSmsWiring);
-export const runDeskSmsSchedules = createDeskScheduleRunner(deskSmsWiring);
+export const jobRunDeskSmsSchedules = createDeskScheduleRunner(deskSmsWiring);
 export { pmsAssignLandlordCode, addSupportAgent, removeSupportAgent, listSupportAgents, createDeskRequest, listDeskRequests } from './desk';

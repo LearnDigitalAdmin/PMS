@@ -1,5 +1,6 @@
 import { onRequest } from "firebase-functions/v2/https";
-import { onSchedule } from "firebase-functions/v2/scheduler";
+import { onTaskDispatched } from "firebase-functions/v2/tasks";
+import { JOB_QUEUE } from "../jobQueue";
 import type { defineSecret } from "firebase-functions/params";
 import { DESK_REGION } from "./constants";
 import { fs } from "./db";
@@ -28,10 +29,10 @@ export function createDeskdelegate(w: DeskSmsWiring) {
   );
 }
 
-/** Runs due desk-created SMS schedules and removes expired export files. (Cloud Scheduler is not offered in africa-south1: same region as PMS's other schedules.) */
+/** Runs due desk-created SMS schedules and removes expired export files. Every 15 minutes: the schedule lives in PAY (functions/src/scheduler/registry.ts) and PAY's schedulerHub queues it. Cloud Scheduler/Tasks are not offered in africa-south1, hence us-central1. */
 export function createDeskScheduleRunner(w: DeskSmsWiring) {
-  return onSchedule(
-    { schedule: "every 15 minutes", timeZone: "Africa/Nairobi", region: "us-central1", timeoutSeconds: 540, memory: "512MiB", secrets: w.secrets },
+  return onTaskDispatched(
+    { ...JOB_QUEUE, timeoutSeconds: 540, memory: "512MiB", secrets: w.secrets },
     async () => {
       const r = await runDueSchedules(fs(), deps(w));
       const purged = await purgeExpiredExports();
