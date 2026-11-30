@@ -37,6 +37,8 @@ import TranscriptEditor from './TranscriptEditor';
 import { useAuth } from '../../components/auh/AuthWrapper';
 import SendSmsModal from '../sms/SendSmsModal';
 import PropertyEconomics from './PropertyEconomics';
+import PropertyKpis from './PropertyKpis';
+import PropertyTeam from './PropertyTeam';
 import TranscriptPanel from './TranscriptPanel';
 
 interface PropertyProps {
@@ -548,6 +550,7 @@ return (
 
           {activeTab === 'overview' && (
           <div role="tabpanel" id="property-panel-overview" aria-labelledby="property-tab-overview">
+          <PropertyTeam propertyId={propertyId} />
           {/* Monthly Overview */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 lg:gap-8 mb-6 sm:mb-8">
             {/* Current Month Stats */}
@@ -705,6 +708,7 @@ return (
                 propertyId={propertyId} userId={userId} month={selectedMonth} onMonthChange={setSelectedMonth}
                 refreshKey={property.tenants} onOpenTranscript={() => chooseTab('transcript')}
               />
+              <div className="mt-4"><PropertyKpis propertyId={propertyId} month={selectedMonth} /></div>
             </div>
           )}
 

@@ -205,6 +205,11 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
       onTenantAdded();
     } catch (error) {
       console.error('Error saving tenant:', error);
+      // Contract section 7: a member device that ran out of leased ids offline must connect once.
+      if (error instanceof Error && error.message.includes('ID_LEASE_EXHAUSTED')) {
+        alert('Connect once to keep adding.');
+        return;
+      }
       const reason = error instanceof Error && /unit/i.test(error.message) ? ` ${error.message}.` : '';
       alert(`Failed to ${isEditMode ? 'update' : 'create'} tenant.${reason || ' Please try again.'}`);
     } finally {

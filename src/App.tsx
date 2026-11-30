@@ -4,7 +4,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate, NavLink } from 'react
 import PWAPrompts from './pwa/PWAPrompts';
 import InstallButton from './pwa/InstallButton';
 import SyncChip from './components/ui/SyncChip';
-import { Home, Building, FileText, User as UserIcon, Crown, AlertCircle, Banknote, MessageSquare, Settings as SettingsIcon, LifeBuoy, FileCheck2 } from 'lucide-react';
+import { Building, Crown, AlertCircle, MessageSquare, MoreHorizontal, X as CloseIcon } from 'lucide-react';
 import { database } from './services/database/Database';
 import { firebaseSyncService } from './services/database/FirebaseSync';
 import Dashboard from './pages/Dashboard';
@@ -20,7 +20,25 @@ import type { User } from './services/database/Database';
 // Capacitor imports for platform detection and app handling
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
-import AgentView from './pages/payments/Payments';
+import PaymentsHub from './pages/payments/PaymentsHub';
+import { usePermissions, useSession } from './pages/shared/ports';
+import { useOpenConflicts } from './pages/shared/data';
+import { useNavItems, isAccountingOnly, type NavItem } from './components/shell/navConfig';
+import { OfficeFilterProvider } from './components/shell/OfficeFilterContext';
+import OfficeSwitcher from './components/shell/OfficeSwitcher';
+import ConflictBanner from './components/shell/ConflictBanner';
+import AccountantShell from './components/shell/AccountantShell';
+import RoleDashboard from './pages/dashboard/RoleDashboard';
+const TenantsPage = React.lazy(() => import('./pages/tenants/TenantsPage'));
+const TenantDetail = React.lazy(() => import('./pages/tenants/TenantDetail'));
+const MoveOuts = React.lazy(() => import('./pages/tenants/MoveOuts'));
+const Offices = React.lazy(() => import('./pages/offices/Offices'));
+const OfficeDetail = React.lazy(() => import('./pages/offices/OfficeDetail'));
+const Staff = React.lazy(() => import('./pages/staff/Staff'));
+const MyAgents = React.lazy(() => import('./pages/staff/MyAgents'));
+const Logs = React.lazy(() => import('./pages/logs/Logs'));
+const AgentPerformance = React.lazy(() => import('./pages/agents/AgentPerformance'));
+const AccountantDashboard = React.lazy(() => import('./pages/accountant/AccountantDashboard'));
 import { useSmsTokens } from './hooks/useSmsTokens';
 import { useSubscriptionInfo } from './hooks/useSubscriptionInfo';
 import { getDaysRemaining } from './utils/trial';
@@ -139,25 +157,14 @@ const StatusBar = () => {
       
       <div className="flex items-center gap-3 flex-shrink-0 md:gap-4">
         <InstallButton tone="bar" />
+        <OfficeSwitcher />
         <SyncChip />
       </div>
     </div>
   );
 };
 
-// Primary navigation entries — shared by the bottom bar (phones) and the sidebar/rail (md and up)
-const NAV_ITEMS = [
-  { path: '/', icon: Home, label: 'Dashboard', color: 'blue', restricted: false },
-  { path: '/properties', icon: Building, label: 'Properties', color: 'indigo', restricted: false },
-  { path: '/invoices', icon: FileText, label: 'Invoices', color: 'purple', restricted: false },
-  { path: '/payments', icon: Banknote, label: 'Payments', color: 'black', restricted: false },
-  { path: '/profile', icon: UserIcon, label: 'Profile', color: 'green', restricted: false },
-  { path: '/settings', icon: SettingsIcon, label: 'Settings', color: 'indigo', restricted: false },
-  // Samuhia Desk requests. Sidebar/rail only: the phone bottom bar is already full (Settings also links here).
-  // MRI / compliance reports. Sidebar/rail only; phones reach it from Properties.
-  { path: '/compliance', icon: FileCheck2, label: 'Compliance', color: 'green', restricted: false, sidebarOnly: true },
-  { path: '/desk-requests', icon: LifeBuoy, label: 'Support desk', color: 'green', restricted: false, sidebarOnly: true },
-];
+// Primary navigation entries come from src/components/shell/navConfig.ts (built from capabilities, shared by the bottom bar and the sidebar/rail)
 
 // Active-state colours for the sidebar (mirrors the per-item hues the bottom bar already uses)
 const SIDEBAR_ACTIVE: { [key: string]: string } = {
@@ -171,6 +178,8 @@ const SIDEBAR_ACTIVE: { [key: string]: string } = {
 // Desktop / tablet navigation: icon rail on md, full sidebar on lg+
 const SidebarNavigation = () => {
   const { user } = useAuth();
+  const NAV_ITEMS = useNavItems();
+  const openConflicts = useOpenConflicts(NAV_ITEMS.some((i) => i.badge === 'conflicts')).length;
   const initial = (user?.name || user?.email || '?').trim().charAt(0).toUpperCase();
 
   return (
@@ -189,7 +198,7 @@ const SidebarNavigation = () => {
       {/* Links */}
       <nav aria-label="Primary" className="flex-1 space-y-1 overflow-y-auto px-2.5 py-4 lg:px-3">
         <p className="hidden px-3.5 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-faint lg:block">Menu</p>
-        {NAV_ITEMS.map(({ path, icon: Icon, label, color, restricted }) => {
+        {NAV_ITEMS.map(({ path, icon: Icon, label, color, restricted, badge }) => {
           // Check if user can access this feature
           const canAccess = !restricted || (user && (
             user.tier === 'business' || 
@@ -221,6 +230,9 @@ const SidebarNavigation = () => {
                 <>
                   <Icon className={`h-5 w-5 shrink-0 transition-transform duration-200 ${isActive ? 'scale-110' : 'group-hover:scale-105'}`} />
                   <span className="truncate">{label}</span>
+                  {badge === 'conflicts' && openConflicts > 0 && (
+                    <span aria-label={`${openConflicts} open conflicts`} className="absolute right-1.5 top-1.5 min-w-[1.1rem] rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-[1.1rem] text-white lg:static lg:ml-auto">{openConflicts}</span>
+                  )}
                   {isActive && canAccess && (
                     <span aria-hidden="true" className="absolute left-0 top-1/2 hidden h-6 w-1 -translate-y-1/2 rounded-r-full bg-current lg:block" />
                   )}
@@ -251,8 +263,13 @@ const SidebarNavigation = () => {
 // Enhanced Navigation with Tier Restrictions (phones: bottom bar)
 const BottomNavigation = () => {
   const { user } = useAuth();
-
-  const navItems = NAV_ITEMS.filter((item) => !item.sidebarOnly);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const all = useNavItems().filter((item) => !item.sidebarOnly);
+  const openConflicts = useOpenConflicts(all.some((i) => i.badge === 'conflicts')).length;
+  // Phones fit 5 slots: when there are more items the 5th becomes "More" and opens a sheet with the rest.
+  const overflow = all.length > 5;
+  const navItems: NavItem[] = overflow ? all.slice(0, 4) : all;
+  const rest: NavItem[] = overflow ? all.slice(4) : [];
   const activeColorClasses: { [key: string]: string } = {
     blue: 'text-blue-600 dark:text-blue-400',
     indigo: 'text-indigo-600 dark:text-indigo-400',
@@ -266,12 +283,24 @@ const BottomNavigation = () => {
       aria-label="Primary"
       className="app-chrome fixed inset-x-0 bottom-0 z-50 border-t border-line bg-surface/95 backdrop-blur-xl md:hidden"
     >
+      {moreOpen && (
+        <div className="absolute inset-x-0 bottom-full border-t border-line bg-surface p-3 shadow-2xl" role="dialog" aria-label="More">
+          <div className="mx-auto grid max-w-xl grid-cols-3 gap-2">
+            {rest.map(({ path, icon: Icon, label, badge }) => (
+              <NavLink key={path} to={path} onClick={() => setMoreOpen(false)} className="relative flex flex-col items-center gap-1 rounded-xl border border-line-soft p-3 text-xs font-medium text-ink-muted active:bg-surface-sunken">
+                <Icon className="h-5 w-5" aria-hidden="true" /><span className="w-full truncate text-center">{label}</span>
+                {badge === 'conflicts' && openConflicts > 0 && <span className="absolute right-2 top-2 min-w-[1.1rem] rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-[1.1rem] text-white">{openConflicts}</span>}
+              </NavLink>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Equal-width columns: 6 items fit any phone width; labels truncate instead of overflowing */}
       <div
         className="mx-auto grid max-w-xl pb-[env(safe-area-inset-bottom,0px)]"
-        style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
+        style={{ gridTemplateColumns: `repeat(${navItems.length + (overflow ? 1 : 0)}, minmax(0, 1fr))` }}
       >
-        {navItems.map(({ path, icon: Icon, label, color, restricted }) => {
+        {navItems.map(({ path, icon: Icon, label, color, restricted, badge }) => {
           const canAccess = !restricted || (user && (
             user.tier === 'business' ||
             user.tier === 'solo' ||
@@ -302,6 +331,7 @@ const BottomNavigation = () => {
                     <span className={`w-full truncate text-center text-[10px] font-medium leading-none min-[380px]:text-[11px] ${tone}`}>
                       {label}
                     </span>
+                    {badge === 'conflicts' && openConflicts > 0 && <span aria-label={`${openConflicts} open conflicts`} className="absolute right-3 top-1.5 min-w-[1rem] rounded-full bg-red-600 px-1 text-center text-[9px] font-bold leading-4 text-white">{openConflicts}</span>}
                     {restricted && !canAccess && (
                       <Crown className="absolute right-2 top-2 h-2.5 w-2.5 text-yellow-500" />
                     )}
@@ -311,6 +341,14 @@ const BottomNavigation = () => {
             </NavLink>
           );
         })}
+        {overflow && (
+          <button type="button" onClick={() => setMoreOpen((v) => !v)} aria-expanded={moreOpen} aria-label="More"
+            className="relative flex h-[4.25rem] min-w-0 flex-col items-center justify-center gap-1 px-0.5 text-ink-faint active:bg-surface-sunken">
+            {moreOpen ? <CloseIcon className="h-[22px] w-[22px]" /> : <MoreHorizontal className="h-[22px] w-[22px]" />}
+            <span className="w-full truncate text-center text-[10px] font-medium leading-none min-[380px]:text-[11px]">More</span>
+            {!moreOpen && openConflicts > 0 && rest.some((r) => r.badge === 'conflicts') && <span className="absolute right-3 top-1.5 h-2.5 w-2.5 rounded-full bg-red-600" />}
+          </button>
+        )}
       </div>
     </nav>
   );
@@ -523,6 +561,7 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           {/* Plan-expiry and low-SMS ribbons: sticky under the status bar */}
           <PlanRibbon />
           <div className="mx-auto w-full max-w-[1480px] px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
+            <ConflictBanner />
             {children}
           </div>
         </main>
@@ -612,7 +651,7 @@ const InvoicesWrapper = () => {
 const DashboardWrapper = () => {
   const { user } = useAuth();
 
-  return <Dashboard userData = {user} />;
+  return <RoleDashboard userData={user} LegacyDashboard={Dashboard} />;
 };
 
 // Enhanced Profile Wrapper with Sync Management
@@ -639,55 +678,55 @@ const ProfileWrapper = () => {
 };
 
 // App Content Component with Enhanced Routing
+// Route guard: members who lack the capability are sent home instead of seeing a screen whose actions would all fail.
+type GuardCap = string | [string, Record<string, unknown>];
+const Guard: React.FC<{ any: GuardCap[]; children: React.ReactNode }> = ({ any, children }) => {
+  const { can } = usePermissions();
+  return any.some((c) => (typeof c === 'string' ? can(c) : can(c[0], c[1]))) ? <>{children}</> : <Navigate to="/" replace />;
+};
+const Lazy: React.FC<{ children: React.ReactNode }> = ({ children }) => <Suspense fallback={<LoadingSpinner />}>{children}</Suspense>;
+
+// Picks the shell: the accountant gets the accounting-only layout, everyone else the standard layout with capability-built navigation.
+const ShellRouter: React.FC = () => {
+  const { ready } = useSession();
+  const { can } = usePermissions();
+  if (!ready) return <LoadingSpinner />;
+  if (isAccountingOnly((c) => can(c))) return <AccountantShell />;
+  return (
+    <AppLayout>
+      <Routes>
+        <Route path="/" element={<Lazy><DashboardWrapper /></Lazy>} />
+        <Route path="/properties" element={<Guard any={['property.view']}><Lazy><PropertiesWrapper /></Lazy></Guard>} />
+        <Route path="/tenants" element={<Guard any={['tenant.view']}><Lazy><TenantsPage /></Lazy></Guard>} />
+        <Route path="/tenants/:id" element={<Guard any={['tenant.view']}><Lazy><TenantDetail /></Lazy></Guard>} />
+        <Route path="/move-outs" element={<Guard any={['tenant.requestMoveOut', 'tenant.confirmMoveOut']}><Lazy><MoveOuts /></Lazy></Guard>} />
+        <Route path="/invoices" element={<Guard any={['invoice.editUnpaid']}><Lazy><InvoicesWrapper /></Lazy></Guard>} />
+        <Route path="/profile" element={<Guard any={['billing.manage']}><Lazy><ProfileWrapper /></Lazy></Guard>} />
+        <Route path="/payments" element={<Guard any={['payment.viewLog', 'payment.viewMini']}><Lazy><PaymentsHub /></Lazy></Guard>} />
+        <Route path="/settings" element={<Guard any={['billing.manage', 'office.ownPaystack']}><Lazy><Settings /></Lazy></Guard>} />
+        <Route path="/compliance" element={<Guard any={['compliance.use']}><Lazy><ComplianceReports /></Lazy></Guard>} />
+        <Route path="/desk-requests" element={<Guard any={['desk.link']}><Lazy><DeskRequests /></Lazy></Guard>} />
+        <Route path="/offices" element={<Guard any={['office.manage']}><Lazy><Offices /></Lazy></Guard>} />
+        <Route path="/offices/:officeId" element={<Guard any={['office.manage']}><Lazy><OfficeDetail /></Lazy></Guard>} />
+        <Route path="/staff" element={<Guard any={[['staff.add', { targetRole: 'caretaker' }], ['staff.add', { targetRole: 'manager' }], ['staff.add', { targetRole: 'accountant' }], ['staff.add', { targetRole: 'agent' }]]}><Lazy><Staff /></Lazy></Guard>} />
+        <Route path="/my-agents" element={<Guard any={[['staff.add', { targetRole: 'agent' }]]}><Lazy><MyAgents /></Lazy></Guard>} />
+        <Route path="/logs" element={<Guard any={['conflict.view', 'audit.view']}><Lazy><Logs /></Lazy></Guard>} />
+        <Route path="/reports" element={<Guard any={['data.export']}><Lazy><AgentPerformance /></Lazy></Guard>} />
+        <Route path="/accounting" element={<Guard any={['accounting.ho']}><Lazy><AccountantDashboard /></Lazy></Guard>} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppLayout>
+  );
+};
+
+// App Content Component with Enhanced Routing
 const AppContent: React.FC = () => {
   return (
     <AuthWrapper>
       <Router>
-        <AppLayout>
-          <Routes>
-            <Route path="/" element={
-              <Suspense fallback={<LoadingSpinner />}>
-                <DashboardWrapper />
-              </Suspense>
-            } />
-            <Route path="/properties" element={
-              <Suspense fallback={<LoadingSpinner />}>
-                <PropertiesWrapper />
-              </Suspense>
-            } />
-            <Route path="/invoices" element={
-              <Suspense fallback={<LoadingSpinner />}>
-                <InvoicesWrapper />
-              </Suspense>
-            } />
-            <Route path="/profile" element={
-              <Suspense fallback={<LoadingSpinner />}>
-                <ProfileWrapper />
-              </Suspense>
-            } />
-            <Route path="/payments" element={
-              <Suspense fallback={<LoadingSpinner />}>
-                <AgentView />
-              </Suspense>
-            } />
-            <Route path="/settings" element={
-              <Suspense fallback={<LoadingSpinner />}>
-                <Settings />
-              </Suspense>
-            } />
-            <Route path="/compliance" element={
-              <Suspense fallback={<LoadingSpinner />}>
-                <ComplianceReports />
-              </Suspense>
-            } />
-            <Route path="/desk-requests" element={
-              <Suspense fallback={<LoadingSpinner />}>
-                <DeskRequests />
-              </Suspense>
-            } />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </AppLayout>
+        <OfficeFilterProvider>
+          <ShellRouter />
+        </OfficeFilterProvider>
       </Router>
     </AuthWrapper>
   );

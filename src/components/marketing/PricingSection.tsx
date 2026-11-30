@@ -63,10 +63,10 @@ const PricingSection: React.FC<PricingSectionProps> = ({ onGetStarted }) => {
               </ul>
 
               <button
-                onClick={onGetStarted}
+                onClick={tier.cta === 'talk' ? () => window.open('https://wa.me/254791286165?text=' + encodeURIComponent('Hello, I would like a custom Plot Yangu plan for my agency.'), '_blank') : onGetStarted}
                 className="mt-auto w-full px-4 py-2.5 bg-white/15 hover:bg-white/25 border border-white/25 text-white text-sm font-semibold rounded-xl transition-colors"
               >
-                Get Started
+                {tier.cta === 'talk' ? 'Talk to us' : 'Get Started'}
               </button>
             </div>
           ))}

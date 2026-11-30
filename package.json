@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
+    "test:multiuser": "node --experimental-strip-types --no-warnings --test src/services/multiuser/*.test.ts",
+    "test:analytics": "node --experimental-strip-types --no-warnings --test src/services/analytics/*.test.ts",
     "test:accounting": "node --experimental-strip-types --no-warnings --test src/services/accounting/*.test.ts",
     "check:no-hash-upload": "node scripts/check-no-hash-upload.mjs",
     "preview": "vite preview",

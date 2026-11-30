@@ -33,6 +33,8 @@ export interface MarketingTier {
   support: string;
   highlights: string[];
   trialTag?: string;
+  /** 'talk' renders a "Talk to us" button instead of "Get Started". */
+  cta?: 'talk';
 }
 
 // Mirrors planStructure in src/components/ui/PricingPage.tsx.
@@ -71,7 +73,7 @@ export const MARKETING_TIERS: MarketingTier[] = [
     sync: true,
     branding: 'Your logo — no Plot Yangu branding',
     support: 'Priority email',
-    highlights: ['Custom logo/branding', 'Excel/PDF export', 'Arrears tracking', 'Multi-device cloud sync'],
+    highlights: ['Custom logo/branding', 'Excel/PDF export', 'Arrears tracking', 'Multi-device cloud sync', 'Up to 3 team members (managers and caretakers)'],
     trialTag: '3 months free to start',
   },
   {
@@ -83,7 +85,7 @@ export const MARKETING_TIERS: MarketingTier[] = [
     sync: true,
     branding: 'Your logo — no Plot Yangu branding',
     support: 'Priority email + priority WhatsApp',
-    highlights: ['Automated tenant notifications', 'Advanced reports', 'Excel/PDF export', 'Arrears tracking'],
+    highlights: ['Automated tenant notifications', 'Advanced reports', 'Excel/PDF export', 'Arrears tracking', 'Agency accounts: 1 branch office and 10 agents', 'Up to 10 team members'],
   },
   {
     id: 'enterprise',
@@ -94,7 +96,19 @@ export const MARKETING_TIERS: MarketingTier[] = [
     sync: true,
     branding: 'Full white-label',
     support: 'Phone + WhatsApp',
-    highlights: ['Full white-label invoices', 'Bulk invoice sending', 'Advanced analytics', 'Dedicated support'],
+    highlights: ['Full white-label invoices', 'Bulk invoice sending', 'Advanced analytics', 'Dedicated support', 'Agency accounts: 3 branch offices, 50 agents, 2 accountants'],
+  },
+  {
+    id: 'custom',
+    name: 'Custom',
+    blurb: 'For agencies that need more offices, agents or accountants than Enterprise.',
+    properties: 'Unlimited properties',
+    tenants: 'Tenant limit set with you',
+    sync: true,
+    branding: 'Full white-label',
+    support: 'Phone + WhatsApp',
+    highlights: ['Offices, agents and accountants sized to your agency', 'Head Office and branch-office dashboards', 'Accountant access with HO-level reporting'],
+    cta: 'talk',
   },
 ];
 

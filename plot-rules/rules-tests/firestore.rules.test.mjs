@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import {
   doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, collectionGroup,
-  getDocs, query, where, orderBy, limit, serverTimestamp, deleteField,
+  getDocs, query, where, orderBy, limit, serverTimestamp, deleteField, writeBatch,
 } from 'firebase/firestore';
 
 let env;
@@ -35,6 +35,31 @@ beforeEach(async () => {
     await setDoc(doc(db, 'desk_agents/agentA'), { name: 'A' });
     await setDoc(doc(db, 'desk_config/main'), { x: 1 });
     await setDoc(doc(db, 'conversions/job1'), { userId: 'agentA', status: 'processing' });
+    // multi-user root 900 (agency, enterprise). Members: manager, accountant, caretaker, office admins (nbi, mbs), agents.
+    await setDoc(doc(db, 'users/900'), { email: 'ho@x.com', tier: 'enterprise', type: 'paid', isPremium: true, storage: true, tokens: 10, multiUser: true, accountType: 'agency' });
+    const mem = (col, uid, role, officeId, extra = {}) => setDoc(doc(db, `${col}/${uid}`), { uid, rootId: '900', role, officeId, status: 'active', permVer: 1, scope: 'office', name: uid, ...extra });
+    await mem('pms_staff', 'MGR', 'manager', 'HO');
+    await mem('pms_staff', 'ACC', 'accountant', 'HO');
+    await mem('pms_staff', 'CARE', 'caretaker', 'HO', { scope: 'assigned' });
+    await mem('pms_officers', 'OFA', 'office_admin', 'nbi');
+    await mem('pms_officers', 'OFB', 'office_admin', 'mbs');
+    await mem('pms_agents', 'AG1', 'agent', 'nbi', { scope: 'assigned' });
+    await mem('pms_agents', 'AG2', 'agent', 'nbi', { scope: 'office' });
+    await mem('pms_agents', 'AGX', 'agent', 'nbi', { scope: 'office', status: 'removed' });
+    const actor = (uid, role, officeId) => ({ uid, role, officeId });
+    await setDoc(doc(db, 'users/900/properties/p10'), { name: 'P10', officeId: 'nbi', assignedAgentUids: ['AG1', 'CARE'], agentCommissionRate: 10 });
+    await setDoc(doc(db, 'users/900/tenants/t1'), { name: 'T1', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1', 'CARE'], isActive: true });
+    await setDoc(doc(db, 'users/900/tenants/t2'), { name: 'T2', propertyId: 11, officeId: 'nbi', assignedAgentUids: [], isActive: true });
+    await setDoc(doc(db, 'users/900/tenants/t3'), { name: 'T3', propertyId: 20, officeId: 'mbs', assignedAgentUids: [], isActive: true });
+    await setDoc(doc(db, 'users/900/invoices/501'), { propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1', 'CARE'], isPaid: false, amount: 5000 });
+    await setDoc(doc(db, 'users/900/invoices/502'), { propertyId: 20, officeId: 'mbs', assignedAgentUids: [], isPaid: true, amount: 7000 });
+    await setDoc(doc(db, 'users/900/offices/nbi'), { id: 'nbi', name: 'Nairobi', code: 'NBI', adminUid: 'OFA', paystackMode: 'ho' });
+    await setDoc(doc(db, 'users/900/offices/mbs'), { id: 'mbs', name: 'Mombasa', code: 'MBS', adminUid: 'OFB', paystackMode: 'ho' });
+    await setDoc(doc(db, 'users/900/staffPay/AG1'), { memberUid: 'AG1', officeId: 'nbi', memberRole: 'agent', amount: 30000 });
+    await setDoc(doc(db, 'users/900/staffPay/OFA'), { memberUid: 'OFA', officeId: 'nbi', memberRole: 'office_admin', amount: 60000 });
+    await setDoc(doc(db, 'users/900/syncConflicts/c1'), { id: 'c1', kind: 'payment_amount', invoiceKey: '10:1:2026-11', propertyId: 10, officeId: 'nbi', status: 'open', first: { actor: actor('AG2', 'agent', 'nbi') }, second: { actor: actor('AG1', 'agent', 'nbi') }, createdAt: 't', nag: { count: 0 } });
+    await setDoc(doc(db, 'users/900/notifications/n1'), { toUid: 'OFA', persistent: true, title: 't' });
+    await setDoc(doc(db, 'users/900/notifications/n2'), { toUid: 'OFA', persistent: false, title: 't' });
   });
 });
 
@@ -104,19 +129,17 @@ test('invoices: landlord writes own; stranger cannot', async () => {
   await assertSucceeds(setDoc(doc(as('111'), 'users/111/invoices/i9'), { amount: 5, isPaid: false }));
   await assertFails(setDoc(doc(as('zzz'), 'users/111/invoices/i9'), { amount: 5 }));
 });
-test('invoices: managing operator can create; non-managing cannot', async () => {
-  await assertSucceeds(setDoc(doc(as('agentA'), 'users/111/invoices/i10'), { amount: 5 }));
+test('invoices: operators are READ-ONLY (managing or not): no create, no update, no delete', async () => {
+  await assertFails(setDoc(doc(as('agentA'), 'users/111/invoices/i10'), { amount: 5 }));
   await assertFails(setDoc(doc(as('agentB'), 'users/111/invoices/i10'), { amount: 5 }));
+  await assertFails(updateDoc(doc(as('agentB'), 'users/222/invoices/i2'), { isPaid: true, amountPaid: 2000, arrears: 0, updatedAt: serverTimestamp() }));
+  await assertFails(deleteDoc(doc(as('agentA'), 'users/111/invoices/i1')));
 });
-test('invoices: ANY operator may mark paid with whitelisted fields only', async () => {
-  const d = doc(as('agentB'), 'users/222/invoices/i2');
-  await assertSucceeds(updateDoc(d, { isPaid: true, amountPaid: 2000, arrears: 0, paidDate: serverTimestamp(), pdfUrl: 'u', paymentReference: 'r', updatedAt: serverTimestamp() }));
-  await assertFails(updateDoc(doc(as('agentB'), 'users/222/invoices/i2'), { isPaid: true, amount: 1 }));
-  await assertFails(updateDoc(doc(as('agentB'), 'users/222/invoices/i2'), { isPaid: false, amountPaid: 0 }));
-});
-test('tenants: operator may only stamp last-payment fields on others', async () => {
-  await assertSucceeds(updateDoc(doc(as('agentB'), 'users/222/tenants/t8'), { lastPaymentDate: serverTimestamp(), lastPaymentAmount: 5, updatedAt: serverTimestamp() }));
-  await assertFails(updateDoc(doc(as('agentB'), 'users/222/tenants/t8'), { name: 'hacked' }));
+test('tenants and properties: operators are READ-ONLY', async () => {
+  await assertFails(updateDoc(doc(as('agentB'), 'users/222/tenants/t8'), { lastPaymentDate: serverTimestamp(), lastPaymentAmount: 5, updatedAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(as('agentA'), 'users/111/tenants/t99'), { name: 'x' }));
+  await assertFails(setDoc(doc(as('agentA'), 'users/111/properties/p99'), { name: 'x' }));
+  await assertSucceeds(getDoc(doc(as('agentA'), 'users/111/properties/p99-missing')));
 });
 test('collection group: signed-in reads tenants/invoices, anonymous does not', async () => {
   await assertSucceeds(getDocs(query(collectionGroup(as('agentA'), 'tenants'), where('localId', '==', 8))));
@@ -271,4 +294,300 @@ test('finance: bad data is refused (amount, month, category, unknown field, id m
   await assertFails(w(exp({ uid: 'other' })));
   await assertFails(w(exp({ description: '' })));
   await assertFails(setDoc(doc(as('111'), 'users/111/externalIncomes/i1'), inc({ source: '' })));
+});
+
+
+// ======================================================================= MULTI-USER (contract v1.0.x)
+const mem = (uid, pmsRole, officeId, scope = 'office', permVer = 1) => as(uid, { role: 'member', agentId: '900', pmsRole, officeId, scope, permVer });
+const AG1 = () => mem('AG1', 'agent', 'nbi', 'assigned');
+const AG2 = () => mem('AG2', 'agent', 'nbi', 'office');
+const OFA = () => mem('OFA', 'office_admin', 'nbi', 'office');
+const OFB = () => mem('OFB', 'office_admin', 'mbs', 'office');
+const MGR = () => mem('MGR', 'manager', 'HO', 'account');
+const ACC = () => mem('ACC', 'accountant', 'HO', 'account');
+const CARE = () => mem('CARE', 'caretaker', 'HO', 'assigned');
+const OWNER = () => as('900');
+const act = (uid, role, officeId) => ({ uid, role, officeId });
+const T = 'users/900';
+
+// ---- reads and scope
+test('mu: a member reads the root account doc; a stranger and another office admin of another root do not', async () => {
+  await assertSucceeds(getDoc(doc(AG1(), 'users/900')));
+  await assertFails(getDoc(doc(as('zzz'), 'users/900')));
+  await assertFails(getDoc(doc(as('OFA', { role: 'member', agentId: '111', pmsRole: 'office_admin', officeId: 'nbi', scope: 'office', permVer: 1 }), 'users/900')));
+});
+test('mu: assigned agent sees only assigned tenants (get and query)', async () => {
+  await assertSucceeds(getDoc(doc(AG1(), `${T}/tenants/t1`)));
+  await assertFails(getDoc(doc(AG1(), `${T}/tenants/t2`)));
+  await assertFails(getDoc(doc(AG1(), `${T}/tenants/t3`)));
+  await assertSucceeds(getDocs(query(collection(AG1(), `${T}/tenants`), where('assignedAgentUids', 'array-contains', 'AG1'))));
+  await assertFails(getDocs(collection(AG1(), `${T}/tenants`)));
+});
+test('mu: office-scope agent sees own office only', async () => {
+  await assertSucceeds(getDoc(doc(AG2(), `${T}/tenants/t2`)));
+  await assertFails(getDoc(doc(AG2(), `${T}/tenants/t3`)));
+  await assertSucceeds(getDocs(query(collection(AG2(), `${T}/tenants`), where('officeId', '==', 'nbi'))));
+  await assertFails(getDocs(query(collection(AG2(), `${T}/tenants`), where('officeId', '==', 'mbs'))));
+});
+test('mu: office admin sees own office, not another; manager, accountant and owner see everything', async () => {
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/tenants/t1`)));
+  await assertFails(getDoc(doc(OFA(), `${T}/tenants/t3`)));
+  await assertFails(getDoc(doc(OFB(), `${T}/tenants/t1`)));
+  for (const who of [MGR(), ACC(), OWNER()]) {
+    await assertSucceeds(getDoc(doc(who, `${T}/tenants/t3`)));
+    await assertSucceeds(getDocs(collection(who, `${T}/tenants`)));
+  }
+});
+test('mu: caretaker sees only assigned properties', async () => {
+  await assertSucceeds(getDoc(doc(CARE(), `${T}/tenants/t1`)));
+  await assertFails(getDoc(doc(CARE(), `${T}/tenants/t2`)));
+});
+test('mu: members are excluded from the collection-group reads (they would bypass scope)', async () => {
+  await assertFails(getDocs(query(collectionGroup(AG1(), 'tenants'), where('propertyId', '==', 10))));
+  await assertFails(getDocs(query(collectionGroup(OFA(), 'invoices'), where('propertyId', '==', 10))));
+  await assertSucceeds(getDocs(query(collectionGroup(as('tenantPhoneUid'), 'invoices'), where('tenantId', '==', 7))));
+});
+test('mu: a removed member, a stale permVer and an unknown root all lose access immediately', async () => {
+  await assertFails(getDoc(doc(mem('AGX', 'agent', 'nbi'), `${T}/tenants/t2`)));
+  await assertFails(getDoc(doc(mem('AG2', 'agent', 'nbi', 'office', 0), `${T}/tenants/t2`)));
+  await assertFails(getDoc(doc(as('AG2', { role: 'member', agentId: '777', pmsRole: 'agent', officeId: 'nbi', scope: 'office', permVer: 1 }), `${T}/tenants/t2`)));
+});
+test('mu: a token claiming a different role than the member doc cannot read staff-only data', async () => {
+  // AG1 forges pmsRole=manager in the claim: the member doc lookup uses pms_staff/AG1, which does not exist -> denied
+  await assertFails(getDoc(doc(mem('AG1', 'manager', 'HO', 'account'), `${T}/tenants/t3`)));
+});
+
+// ---- tenant writes
+const stamp = (uid, role, officeId) => ({ createdBy: act(uid, role, officeId), updatedBy: act(uid, role, officeId), rev: 1, updatedAt: 't' });
+test('mu: agent creates a tenant in scope with stamps; not without stamps; not outside scope', async () => {
+  await assertSucceeds(setDoc(doc(AG1(), `${T}/tenants/t9`), { name: 'N', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isActive: true, ...stamp('AG1', 'agent', 'nbi') }));
+  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t9`), { name: 'N', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isActive: true }));
+  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t9`), { name: 'N', propertyId: 20, officeId: 'mbs', assignedAgentUids: [], isActive: true, ...stamp('AG1', 'agent', 'nbi') }));
+  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t9`), { name: 'N', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isActive: true, ...stamp('MGR', 'manager', 'HO') }));
+});
+test('mu: agent edits a tenant in scope but cannot delete, re-scope or move the tenant out', async () => {
+  await assertSucceeds(updateDoc(doc(AG1(), `${T}/tenants/t1`), { name: 'T1b' }));
+  await assertFails(updateDoc(doc(AG1(), `${T}/tenants/t1`), { isActive: false }));
+  await assertFails(updateDoc(doc(AG1(), `${T}/tenants/t1`), { officeId: 'mbs' }));
+  await assertFails(updateDoc(doc(AG1(), `${T}/tenants/t1`), { assignedAgentUids: [] }));
+  await assertFails(deleteDoc(doc(AG1(), `${T}/tenants/t1`)));
+  await assertFails(updateDoc(doc(AG1(), `${T}/tenants/t2`), { name: 'x' }));
+});
+test('mu: caretaker cannot create, edit or delete tenants', async () => {
+  await assertFails(updateDoc(doc(CARE(), `${T}/tenants/t1`), { name: 'x' }));
+  await assertFails(deleteDoc(doc(CARE(), `${T}/tenants/t1`)));
+  await assertFails(setDoc(doc(CARE(), `${T}/tenants/t9`), { name: 'N', officeId: 'HO', assignedAgentUids: ['CARE'], ...stamp('CARE', 'caretaker', 'HO') }));
+});
+test('mu: office admin deletes tenants only in own office; manager can delete; accountant never writes', async () => {
+  await assertSucceeds(deleteDoc(doc(OFA(), `${T}/tenants/t2`)));
+  await assertFails(deleteDoc(doc(OFA(), `${T}/tenants/t3`)));
+  await assertSucceeds(deleteDoc(doc(MGR(), `${T}/tenants/t3`)));
+  await assertFails(updateDoc(doc(ACC(), `${T}/tenants/t1`), { name: 'x' }));
+  await assertFails(deleteDoc(doc(ACC(), `${T}/tenants/t1`)));
+});
+
+// ---- properties
+test('mu: property create/update/delete by role; economic terms only owner and office admin', async () => {
+  const pr = (uid, role, off) => ({ name: 'New', officeId: off, assignedAgentUids: [], ...stamp(uid, role, off) });
+  await assertFails(setDoc(doc(AG1(), `${T}/properties/p50`), pr('AG1', 'agent', 'nbi')));
+  await assertFails(setDoc(doc(CARE(), `${T}/properties/p50`), pr('CARE', 'caretaker', 'HO')));
+  await assertSucceeds(setDoc(doc(MGR(), `${T}/properties/p50`), pr('MGR', 'manager', 'HO')));
+  await assertSucceeds(setDoc(doc(OFA(), `${T}/properties/p51`), pr('OFA', 'office_admin', 'nbi')));
+  await assertFails(setDoc(doc(OFA(), `${T}/properties/p52`), pr('OFA', 'office_admin', 'mbs')));
+  await assertSucceeds(updateDoc(doc(AG1(), `${T}/properties/p10`), { notes: 'gate code 1234' }));
+  await assertFails(updateDoc(doc(AG1(), `${T}/properties/p10`), { name: 'renamed' }));
+  await assertFails(updateDoc(doc(MGR(), `${T}/properties/p10`), { agentCommissionRate: 99 }));
+  await assertSucceeds(updateDoc(doc(OFA(), `${T}/properties/p10`), { agentCommissionRate: 12 }));
+  await assertFails(updateDoc(doc(OFB(), `${T}/properties/p10`), { name: 'x' }));
+  await assertFails(deleteDoc(doc(MGR(), `${T}/properties/p10`)));
+  await assertFails(deleteDoc(doc(AG1(), `${T}/properties/p10`)));
+  await assertSucceeds(deleteDoc(doc(OFA(), `${T}/properties/p10`)));
+});
+
+// ---- payment gate (first come, first served)
+const payBatch = (db, { uid, fp, nfp, invoiceId, who, status = 'applied', assigned = ['AG1'], office = 'nbi' }) => {
+  const b = writeBatch(db);
+  const a = act(who.uid, who.role, office);
+  b.set(doc(db, `${T}/paymentKeys/${fp}`), { paymentUid: uid, invoiceKey: '10:1:2026-11', invoiceId, amount: 5000, at: 't', actor: a });
+  b.set(doc(db, `${T}/paymentNear/${nfp}`), { fp, paymentUid: uid, amount: 5000, at: 't', actor: a });
+  b.set(doc(db, `${T}/invoices/${invoiceId}/payments/${uid}`), { uid, fp, nfp, invoiceId, amount: 5000, status, officeId: office, assignedAgentUids: assigned, createdBy: a, updatedBy: a, rev: 1, updatedAt: 't' });
+  return b.commit();
+};
+test('mu: payment with its key in one batch succeeds; payment alone (gate bypass) fails', async () => {
+  await assertSucceeds(payBatch(AG1(), { uid: 'pay1', fp: 'FP1', nfp: 'NF1', invoiceId: 501, who: { uid: 'AG1', role: 'agent' } }));
+  await assertFails(setDoc(doc(AG1(), `${T}/invoices/501/payments/pay2`), { uid: 'pay2', fp: 'NOPE', invoiceId: 501, amount: 5000, status: 'applied', officeId: 'nbi', assignedAgentUids: ['AG1'], createdBy: act('AG1', 'agent', 'nbi'), updatedBy: act('AG1', 'agent', 'nbi') }));
+  await assertFails(setDoc(doc(AG1(), `${T}/invoices/501/payments/pay3`), { uid: 'pay3', invoiceId: 501, amount: 5000, status: 'applied', officeId: 'nbi', assignedAgentUids: ['AG1'], createdBy: act('AG1', 'agent', 'nbi'), updatedBy: act('AG1', 'agent', 'nbi') }));
+});
+test('mu: the second writer of the same fingerprint loses (create-only keys)', async () => {
+  await assertSucceeds(payBatch(AG1(), { uid: 'pay1', fp: 'FP1', nfp: 'NF1', invoiceId: 501, who: { uid: 'AG1', role: 'agent' } }));
+  await assertFails(payBatch(AG2(), { uid: 'pay2', fp: 'FP1', nfp: 'NF1', invoiceId: 501, who: { uid: 'AG2', role: 'agent' }, assigned: [] }));
+  // and a near-key squat without a payment is refused
+  await assertFails(setDoc(doc(AG2(), `${T}/paymentNear/NF9`), { fp: 'FPX', paymentUid: 'ghost', amount: 1, at: 't', actor: act('AG2', 'agent', 'nbi') }));
+  await assertFails(setDoc(doc(AG2(), `${T}/paymentKeys/FP9`), { paymentUid: 'ghost', invoiceKey: 'k', invoiceId: 501, amount: 1, at: 't', actor: act('AG2', 'agent', 'nbi') }));
+});
+test('mu: caretaker records only a pending payment; accountant and others outside scope cannot record', async () => {
+  await assertSucceeds(payBatch(CARE(), { uid: 'payc', fp: 'FPC', nfp: 'NFC', invoiceId: 501, who: { uid: 'CARE', role: 'caretaker' }, status: 'pending_approval', assigned: ['CARE'], office: 'HO' }));
+  await assertFails(payBatch(CARE(), { uid: 'payc2', fp: 'FPC2', nfp: 'NFC2', invoiceId: 501, who: { uid: 'CARE', role: 'caretaker' }, status: 'applied', assigned: ['CARE'], office: 'HO' }));
+  await assertFails(payBatch(ACC(), { uid: 'paya', fp: 'FPA', nfp: 'NFA', invoiceId: 501, who: { uid: 'ACC', role: 'accountant' }, office: 'HO' }));
+  await assertFails(payBatch(OFB(), { uid: 'payb', fp: 'FPB', nfp: 'NFB', invoiceId: 501, who: { uid: 'OFB', role: 'office_admin' }, office: 'nbi' }));
+});
+test('mu: approving a pending payment changes status only; the amount is immutable', async () => {
+  await env.withSecurityRulesDisabled(async (c) => setDoc(doc(c.firestore(), `${T}/invoices/501/payments/payc`), { uid: 'payc', fp: 'FPC', amount: 5000, status: 'pending_approval', officeId: 'nbi', assignedAgentUids: ['CARE'] }));
+  await assertSucceeds(updateDoc(doc(OFA(), `${T}/invoices/501/payments/payc`), { status: 'applied', updatedAt: 't', rev: 2 }));
+  await assertFails(updateDoc(doc(OFA(), `${T}/invoices/501/payments/payc`), { amount: 9999 }));
+  await assertFails(updateDoc(doc(AG1(), `${T}/invoices/501/payments/payc`), { status: 'applied' }));
+  await assertFails(deleteDoc(doc(OWNER(), `${T}/invoices/501/payments/payc`)));
+});
+test('mu: single-user accounts are unchanged (no gate, payments written and deleted as before)', async () => {
+  await assertSucceeds(setDoc(doc(as('111'), 'users/111/invoices/i1/payments/p1'), { amount: 100 }));
+  await assertSucceeds(deleteDoc(doc(as('111'), 'users/111/invoices/i1/payments/p1')));
+});
+
+// ---- invoices
+test('mu: paid invoices are never deleted on a multi-user root; unpaid by owner, manager, office admin in office', async () => {
+  await assertFails(deleteDoc(doc(OWNER(), `${T}/invoices/502`)));
+  await assertFails(deleteDoc(doc(MGR(), `${T}/invoices/502`)));
+  await assertFails(deleteDoc(doc(OFB(), `${T}/invoices/502`)));
+  await assertFails(deleteDoc(doc(AG1(), `${T}/invoices/501`)));
+  await assertFails(deleteDoc(doc(OFB(), `${T}/invoices/501`)));
+  await assertSucceeds(deleteDoc(doc(OFA(), `${T}/invoices/501`)));
+});
+test('mu: nobody un-pays a paid invoice by editing it; agents edit unpaid invoices in scope', async () => {
+  await assertFails(updateDoc(doc(OWNER(), `${T}/invoices/502`), { isPaid: false }));
+  await assertFails(updateDoc(doc(MGR(), `${T}/invoices/502`), { isPaid: false }));
+  await assertSucceeds(updateDoc(doc(AG1(), `${T}/invoices/501`), { amount: 5100 }));
+  await assertFails(updateDoc(doc(AG1(), `${T}/invoices/502`), { amount: 1 }));
+});
+test('mu: invoice creation on a multi-user root needs the invoice-key gate', async () => {
+  const a = act('AG1', 'agent', 'nbi');
+  const inv = { propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isPaid: false, amount: 100, invoiceKeyHash: 'H1', createdBy: a, updatedBy: a, rev: 1, updatedAt: 't' };
+  await assertFails(setDoc(doc(AG1(), `${T}/invoices/601`), inv));
+  const b = writeBatch(AG1());
+  b.set(doc(AG1(), `${T}/invoiceKeys/H1`), { invoiceKey: '10:1:2026-12', invoiceId: 601, total: 100, at: 't', actor: a });
+  b.set(doc(AG1(), `${T}/invoices/601`), inv);
+  await assertSucceeds(b.commit());
+  const b2 = writeBatch(AG2());
+  const a2 = act('AG2', 'agent', 'nbi');
+  b2.set(doc(AG2(), `${T}/invoiceKeys/H1`), { invoiceKey: '10:1:2026-12', invoiceId: 602, total: 120, at: 't', actor: a2 });
+  b2.set(doc(AG2(), `${T}/invoices/602`), { ...inv, assignedAgentUids: [], invoiceKeyHash: 'H1', createdBy: a2, updatedBy: a2 });
+  await assertFails(b2.commit());
+});
+
+// ---- conflicts, audit, notifications
+test('mu: conflicts are readable by the raiser, own-office admin, manager, accountant, owner; not by others; never updated by clients', async () => {
+  for (const who of [AG1(), OFA(), MGR(), ACC(), OWNER()]) await assertSucceeds(getDoc(doc(who, `${T}/syncConflicts/c1`)));
+  for (const who of [AG2(), OFB(), CARE()]) await assertFails(getDoc(doc(who, `${T}/syncConflicts/c1`)));
+  await assertFails(updateDoc(doc(OFA(), `${T}/syncConflicts/c1`), { status: 'resolved' }));
+  await assertFails(deleteDoc(doc(OWNER(), `${T}/syncConflicts/c1`)));
+});
+test('mu: a losing writer records a conflict as itself, in its own office', async () => {
+  const c = (uid, off) => ({ id: 'c2', kind: 'payment_amount', invoiceKey: 'k', propertyId: 10, officeId: off, status: 'open', first: { actor: act('AG2', 'agent', 'nbi') }, second: { actor: act(uid, 'agent', 'nbi') }, createdAt: 't', nag: { count: 0 } });
+  await assertSucceeds(setDoc(doc(AG1(), `${T}/syncConflicts/c2`), c('AG1', 'nbi')));
+  await assertFails(setDoc(doc(AG1(), `${T}/syncConflicts/c3`), c('AG2', 'nbi')));
+  await assertFails(setDoc(doc(AG1(), `${T}/syncConflicts/c4`), c('AG1', 'mbs')));
+});
+test('mu: audit is append-only and cannot be forged', async () => {
+  const e = (uid, role, off) => ({ at: 't', actor: act(uid, role, off), action: 'tenant.edit', entity: { kind: 'tenant', id: '1' }, summary: 's', officeId: off });
+  await assertSucceeds(setDoc(doc(AG1(), `${T}/audit/a1`), e('AG1', 'agent', 'nbi')));
+  await assertFails(setDoc(doc(AG1(), `${T}/audit/a2`), e('MGR', 'manager', 'HO')));
+  await assertFails(updateDoc(doc(AG1(), `${T}/audit/a1`), { summary: 'edited' }));
+  await assertFails(deleteDoc(doc(OWNER(), `${T}/audit/a1`)));
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/audit/a1`)));
+  await assertFails(getDoc(doc(OFB(), `${T}/audit/a1`)));
+  await assertFails(getDoc(doc(AG1(), `${T}/audit/a1`)));
+});
+test('mu: notifications belong to their person; persistent ones cannot be dismissed', async () => {
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/notifications/n1`)));
+  await assertFails(getDoc(doc(OFB(), `${T}/notifications/n1`)));
+  await assertSucceeds(updateDoc(doc(OFA(), `${T}/notifications/n2`), { readAt: 't' }));
+  await assertFails(updateDoc(doc(OFA(), `${T}/notifications/n1`), { readAt: 't' }));
+  await assertFails(updateDoc(doc(OFB(), `${T}/notifications/n2`), { readAt: 't' }));
+});
+test('mu: move-out requests by agents and caretakers; decisions only by Cloud Functions', async () => {
+  const r = (uid, role, off) => ({ tenantId: 1, propertyId: 10, officeId: off, status: 'pending', requestedBy: act(uid, role, off), requestedAt: 't', moveOutDate: '2026-12-01' });
+  await assertSucceeds(setDoc(doc(AG1(), `${T}/moveOutRequests/m1`), r('AG1', 'agent', 'nbi')));
+  await assertSucceeds(setDoc(doc(CARE(), `${T}/moveOutRequests/m2`), r('CARE', 'caretaker', 'HO')));
+  await assertFails(setDoc(doc(ACC(), `${T}/moveOutRequests/m3`), r('ACC', 'accountant', 'HO')));
+  await assertFails(updateDoc(doc(OFA(), `${T}/moveOutRequests/m1`), { status: 'confirmed' }));
+  await assertSucceeds(getDoc(doc(AG1(), `${T}/moveOutRequests/m1`)));
+});
+
+// ---- offices, staff pay, member docs
+test('mu: staff pay visibility (accountant all, office admin own agents, member own, agents not each other)', async () => {
+  await assertSucceeds(getDoc(doc(ACC(), `${T}/staffPay/AG1`)));
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/staffPay/AG1`)));
+  await assertFails(getDoc(doc(OFB(), `${T}/staffPay/AG1`)));
+  await assertSucceeds(getDoc(doc(AG1(), `${T}/staffPay/AG1`)));
+  await assertFails(getDoc(doc(AG2(), `${T}/staffPay/AG1`)));
+  await assertFails(getDoc(doc(MGR(), `${T}/staffPay/AG1`)));
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/staffPay/OFA`)));   // own pay
+  await assertFails(getDoc(doc(OFB(), `${T}/staffPay/OFA`)));       // another office admin's pay is not an agent's
+  await assertFails(setDoc(doc(OWNER(), `${T}/staffPay/AG1`), { amount: 1 }));
+});
+test('mu: offices readable by HO roles and own office; never writable by clients', async () => {
+  await assertSucceeds(getDoc(doc(MGR(), `${T}/offices/mbs`)));
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/offices/nbi`)));
+  await assertFails(getDoc(doc(OFA(), `${T}/offices/mbs`)));
+  await assertFails(setDoc(doc(OWNER(), `${T}/offices/new`), { id: 'new' }));
+  await assertFails(updateDoc(doc(OFA(), `${T}/offices/nbi`), { paystackMode: 'own' }));
+});
+test('mu: member docs are readable by the person, owner and permitted roles; never writable', async () => {
+  await assertSucceeds(getDoc(doc(AG1(), 'pms_agents/AG1')));
+  await assertSucceeds(getDoc(doc(OWNER(), 'pms_agents/AG1')));
+  await assertSucceeds(getDoc(doc(OFA(), 'pms_agents/AG1')));
+  await assertFails(getDoc(doc(OFB(), 'pms_agents/AG1')));
+  await assertFails(getDoc(doc(AG2(), 'pms_agents/AG1')));
+  await assertSucceeds(getDoc(doc(MGR(), 'pms_staff/CARE')));
+  await assertFails(getDoc(doc(MGR(), 'pms_staff/ACC')));
+  await assertFails(setDoc(doc(AG1(), 'pms_agents/AG1'), { role: 'manager' }));
+  await assertFails(setDoc(doc(OWNER(), 'pms_agents/NEW'), { rootId: '900' }));
+  await assertFails(updateDoc(doc(AG1(), 'pms_agents/AG1'), { status: 'active', permVer: 99 }));
+});
+test('mu: id leases, counters, rollups and fanouts cannot be touched by clients; rollups are readable by scope', async () => {
+  await assertFails(setDoc(doc(OWNER(), `${T}/idCounters/property`), { next: 1 }));
+  await assertFails(getDoc(doc(OWNER(), `${T}/idLeases/l1`)));
+  await env.withSecurityRulesDisabled(async (c) => {
+    await setDoc(doc(c.firestore(), `${T}/rollups/2026-11/offices/nbi`), { collected: 1 });
+    await setDoc(doc(c.firestore(), `${T}/rollups/2026-11/agents/AG1`), { officeId: 'nbi', collected: 1 });
+  });
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/rollups/2026-11/offices/nbi`)));
+  await assertFails(getDoc(doc(OFB(), `${T}/rollups/2026-11/offices/nbi`)));
+  await assertSucceeds(getDoc(doc(AG1(), `${T}/rollups/2026-11/agents/AG1`)));
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/rollups/2026-11/agents/AG1`)));
+  await assertFails(getDoc(doc(AG2(), `${T}/rollups/2026-11/agents/AG1`)));
+  await assertFails(setDoc(doc(OWNER(), `${T}/rollups/2026-11/offices/nbi`), { collected: 2 }));
+});
+
+// ---- books
+test('mu: accountant, manager and own-office admin keep the books; agents and caretakers cannot; salary category is valid', async () => {
+  const e = (uid, who, off, over = {}) => ({ uid, userId: 900, propertyId: null, month: '2026-11', description: 'Salary AG1', amount: 30000, category: 'salary', isRecurring: false, endsMonth: null, notes: '', deleted: false, officeId: off, createdBy: who, ...over });
+  await assertSucceeds(setDoc(doc(ACC(), `${T}/businessExpenses/s1`), e('s1', act('ACC', 'accountant', 'HO'), 'HO')));
+  await assertSucceeds(setDoc(doc(OFA(), `${T}/businessExpenses/s2`), e('s2', act('OFA', 'office_admin', 'nbi'), 'nbi')));
+  await assertFails(setDoc(doc(OFA(), `${T}/businessExpenses/s3`), e('s3', act('OFA', 'office_admin', 'nbi'), 'mbs')));
+  await assertFails(setDoc(doc(AG1(), `${T}/businessExpenses/s4`), e('s4', act('AG1', 'agent', 'nbi'), 'nbi')));
+  await assertFails(setDoc(doc(CARE(), `${T}/businessExpenses/s5`), e('s5', act('CARE', 'caretaker', 'HO'), 'HO')));
+  await assertFails(setDoc(doc(ACC(), `${T}/businessExpenses/s6`), e('s6', act('MGR', 'manager', 'HO'), 'HO')));   // forged author
+  await assertFails(setDoc(doc(ACC(), `${T}/businessExpenses/s7`), e('s7', act('ACC', 'accountant', 'HO'), 'HO', { category: 'gambling' })));
+  await assertSucceeds(getDoc(doc(ACC(), `${T}/businessExpenses/s1`)));
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/businessExpenses/s2`)));
+  await assertFails(getDoc(doc(OFB(), `${T}/businessExpenses/s2`)));
+  await assertFails(getDoc(doc(AG1(), `${T}/businessExpenses/s1`)));
+});
+test('mu: transcripts: accountant, manager and own-office admin; agents not', async () => {
+  await env.withSecurityRulesDisabled(async (c) => setDoc(doc(c.firestore(), `${T}/transcripts/p10_2026-10`), { officeId: 'nbi', billingMonth: '2026-10' }));
+  await assertSucceeds(getDoc(doc(ACC(), `${T}/transcripts/p10_2026-10`)));
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/transcripts/p10_2026-10`)));
+  await assertFails(getDoc(doc(OFB(), `${T}/transcripts/p10_2026-10`)));
+  await assertFails(getDoc(doc(AG1(), `${T}/transcripts/p10_2026-10`)));
+  await assertSucceeds(setDoc(doc(ACC(), `${T}/transcripts/p10_2026-11`), { officeId: 'nbi', billingMonth: '2026-11' }));
+  await assertFails(setDoc(doc(AG1(), `${T}/transcripts/p10_2026-12`), { officeId: 'nbi' }));
+});
+
+// ---- the root doc is server-owned for multi-user fields
+test('mu: the owner cannot grant themselves accounts features from the browser', async () => {
+  for (const patch of [{ multiUser: false }, { accountType: 'landlord' }, { entitlements: { maxOffices: 99 } }, { memberCounts: {} }, { hoConfirmedAt: 't' }]) {
+    await assertFails(updateDoc(doc(OWNER(), 'users/900'), patch));
+  }
+  await assertFails(setDoc(doc(as('newguy'), 'users/newguy'), { tier: 'free', type: 'free', accountType: 'agency' }));
+  await assertSucceeds(setDoc(doc(as('newguy'), 'users/newguy'), { tier: 'free', type: 'free' }));
 });

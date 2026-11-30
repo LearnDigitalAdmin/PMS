@@ -69,6 +69,77 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // MULTI-USER (MULTIUSER_CONTRACT.md v1.0.x). Members are people other than the owner who work inside a root
+    // account (users/{rootId}). Claims: { role:'member', agentId:<rootId>, pmsRole, officeId, scope, permVer }.
+    // A claim alone is not trusted for long: every member check also reads the member's own doc (pms_agents /
+    // pms_officers / pms_staff, written only by Cloud Functions) and requires status == 'active' and the same
+    // permVer, so a removed or suspended member loses access immediately, not when the ID token expires.
+    // Roles: owner (= isLandlord), manager, caretaker, office_admin, agent, accountant. Matrix: contract section 4.
+    // -------------------------------------------------------------------------
+    function mrole() { return request.auth.token.get('pmsRole', ''); }
+    function myOffice() { return request.auth.token.get('officeId', ''); }
+    function myScope() { return request.auth.token.get('scope', ''); }
+
+    function memberCol() {
+      return mrole() == 'agent' ? 'pms_agents' : (mrole() == 'office_admin' ? 'pms_officers' : 'pms_staff');
+    }
+    function memberDoc() {
+      return get(/databases/$(database)/documents/$(memberCol())/$(request.auth.uid));
+    }
+    // Active member of root {userId}. Short-circuits on the token before touching the database.
+    function isMember(userId) {
+      return signedIn()
+        && request.auth.token.get('role', '') == 'member'
+        && request.auth.token.get('agentId', '') == userId
+        && memberDoc().data.get('status', '') == 'active'
+        && memberDoc().data.get('rootId', '') == userId
+        && memberDoc().data.get('permVer', -1) == request.auth.token.get('permVer', -2);
+    }
+    // Token-only member check (no database read): for docs addressed to the person themselves (notifications).
+    function isMemberToken(userId) {
+      return signedIn()
+        && request.auth.token.get('role', '') == 'member'
+        && request.auth.token.get('agentId', '') == userId;
+    }
+    // Server flips this on the root doc when the first member / office is created. Until then a root behaves
+    // exactly like a single-user account (old clients keep working, the payment gate is optional).
+    function multiUser(userId) {
+      return get(/databases/$(database)/documents/users/$(userId)).data.get('multiUser', false) == true;
+    }
+
+    // READ scope on an existing doc that carries officeId + assignedAgentUids (contract 6).
+    // Direct field access (no .get default) so Firestore can prove list queries from their where() clauses.
+    function readsScoped(userId) {
+      return isLandlord(userId)
+        || (isMember(userId) && (
+              mrole() in ['manager', 'accountant']
+              || (mrole() == 'office_admin' && resource.data.officeId == myOffice())
+              || (mrole() == 'agent' && myScope() == 'office' && resource.data.officeId == myOffice())
+              || (mrole() in ['agent', 'caretaker'] && request.auth.uid in resource.data.assignedAgentUids)));
+    }
+    // Same, for the doc being written (a member must stamp what they create).
+    function stampedByMe() {
+      return request.resource.data.createdBy.uid == request.auth.uid
+        && request.resource.data.updatedBy.uid == request.auth.uid;
+    }
+    function newInMyOffice() { return request.resource.data.officeId == myOffice(); }
+    function oldInMyOffice() { return resource.data.officeId == myOffice(); }
+    function newAssignedToMe() { return request.auth.uid in request.resource.data.assignedAgentUids; }
+    function oldAssignedToMe() { return request.auth.uid in resource.data.assignedAgentUids; }
+    // Only the owner may change which office / agents a doc belongs to (moves and assignments are Cloud Functions anyway).
+    function scopeUnchanged() {
+      return request.resource.data.get('officeId', 'HO') == resource.data.get('officeId', 'HO')
+        && request.resource.data.get('assignedAgentUids', []) == resource.data.get('assignedAgentUids', []);
+    }
+    // A member (not the owner) who may CREATE an operational doc (property/tenant/invoice/...) of this role set.
+    function agentNewInScope() {
+      return mrole() == 'agent' && ((myScope() == 'office' && newInMyOffice()) || newAssignedToMe());
+    }
+    function agentOldInScope() {
+      return mrole() == 'agent' && ((myScope() == 'office' && oldInMyOffice()) || oldAssignedToMe());
+    }
+
+    // -------------------------------------------------------------------------
     // users/{userId}  — landlord account (PMS / PAY). MOST SENSITIVE COLLECTION.
     // Holds passwordHash and every entitlement field (tier, tokens, expiry ...).
     // -------------------------------------------------------------------------
@@ -85,7 +156,9 @@ service cloud.firestore {
       return !changed.hasAny([
           'tokens', 'credits', 'subscriptionExpiry', 'isTrial', 'trialEndedAt',
           'storageType', 'storageCapBytes', 'landlordCode',
-          'cyberId', 'firebaseAuthUid', 'creationType'
+          'cyberId', 'firebaseAuthUid', 'creationType',
+          // multi-user: server-written only (Cloud Functions)
+          'accountType', 'entitlements', 'multiUser', 'hoConfirmedAt', 'hoAdminUid', 'memberCounts'
         ])
         && (!changed.hasAny(['tier'])      || request.resource.data.tier == 'free')
         && (!changed.hasAny(['type'])      || request.resource.data.type == 'free')
@@ -104,7 +177,8 @@ service cloud.firestore {
         && request.resource.data.get('credits', 0) == 0
         && !('subscriptionExpiry' in request.resource.data)
         && !('landlordCode' in request.resource.data)
-        && !('cyberId' in request.resource.data);
+        && !('cyberId' in request.resource.data)
+        && !request.resource.data.keys().hasAny(['accountType', 'entitlements', 'multiUser', 'hoConfirmedAt', 'hoAdminUid', 'memberCounts']);
     }
 
     // The password hash is a device-local secret (offline sign-in). A client may never write one, but may
@@ -122,7 +196,7 @@ service cloud.firestore {
       // and is removed from existing docs.
       // NEXT STEP: move landlord display info (name, company, phone) to a separate public doc, e.g.
       //      landlordProfiles/{id}, then restrict this get to isLandlord() only.
-      allow get: if isLandlord(userId) || isAgent();
+      allow get: if isLandlord(userId) || isAgent() || isMember(userId);
 
       // list is used by (1) PMS login lookup `where email == <own email>` and
       // (2) CYBER operator asset list `where cyberId == <own pId>`.
@@ -137,66 +211,257 @@ service cloud.firestore {
       allow delete: if false;
 
       // ---- users/{userId}/properties/{propertyId}[/units/{unitId}] ----------
+      // Operators (managesAsset) are READ-ONLY since multi-user: every write now goes through the owner, a member, or a
+      // Cloud Function (DESK delegate). Contract section 12.
       match /properties/{propertyId} {
-        allow read: if isLandlord(userId) || isAgent();
-        allow create, delete: if isLandlord(userId) || managesAsset(userId);
+        allow read: if readsScoped(userId) || isAgent();
+        allow create: if isLandlord(userId)
+          || (isMember(userId) && stampedByMe()
+              && (mrole() == 'manager' || (mrole() == 'office_admin' && newInMyOffice())));
         // The PYP-NNNN ownerId is allocated by the server (allocatePropertyOwnerId) and never changes once set.
-        allow update: if (isLandlord(userId) || managesAsset(userId))
-          && (resource.data.get('ownerId', null) == null
-              || request.resource.data.get('ownerId', null) == resource.data.ownerId);
+        allow update: if (resource.data.get('ownerId', null) == null
+                          || request.resource.data.get('ownerId', null) == resource.data.ownerId)
+          && (isLandlord(userId)
+              || (isMember(userId) && (
+                    // manager: everything except the economic terms and the scope fields
+                    (mrole() == 'manager' && scopeUnchanged()
+                      && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['agentCommissionRate']))
+                    || (mrole() == 'office_admin' && oldInMyOffice() && scopeUnchanged())
+                    // agent: notes only, on a property in scope
+                    || (agentOldInScope() && scopeUnchanged()
+                        && request.resource.data.diff(resource.data).affectedKeys()
+                             .hasOnly(['notes', 'updatedAt', 'lastSyncTime', 'lastModified', 'updatedBy', 'rev'])))));
+        // A property with tenants or arrears is not deletable by the office admin in the app; rules only gate the role.
+        allow delete: if isLandlord(userId)
+          || (isMember(userId) && mrole() == 'office_admin' && oldInMyOffice());
 
-        // Private source of truth. A Cloud Function (mirrorPublicUnit) copies each unit to the public /units collection.
         match /units/{unitId} {
-          allow read: if isLandlord(userId) || isAgent();
-          allow create, update, delete: if isLandlord(userId) || managesAsset(userId);
+          allow read: if readsScoped(userId) || isAgent();
+          allow create: if isLandlord(userId)
+            || (isMember(userId) && stampedByMe()
+                && (mrole() == 'manager' || (mrole() == 'office_admin' && newInMyOffice())));
+          allow update: if isLandlord(userId)
+            || (isMember(userId) && scopeUnchanged()
+                && (mrole() == 'manager' || (mrole() == 'office_admin' && oldInMyOffice())));
+          allow delete: if isLandlord(userId)
+            || (isMember(userId) && mrole() == 'office_admin' && oldInMyOffice());
         }
       }
 
       // ---- users/{userId}/tenants/{tenantId} --------------------------------
-      // READ is granted by the collection-group rule further down.
+      // Owners, operators and tenants still read through the collection-group rule below; members are excluded from it
+      // (it would bypass their scope), so they read here.
       match /tenants/{tenantId} {
-        allow create, delete: if isLandlord(userId) || managesAsset(userId);
-        allow update: if isLandlord(userId) || managesAsset(userId)
-          // Walk-in rent payment: ANY operator may stamp the last-payment info
-          // (CYBER PaymentsSuccess.tsx). Nothing else.
-          || (isAgent()
-              && request.resource.data.diff(resource.data).affectedKeys()
-                   .hasOnly(['lastPaymentDate', 'lastPaymentAmount', 'updatedAt']));
+        allow read: if readsScoped(userId);
+        allow create: if isLandlord(userId)
+          || (isMember(userId) && stampedByMe()
+              && (mrole() == 'manager'
+                  || (mrole() == 'office_admin' && newInMyOffice())
+                  || agentNewInScope()));
+        allow update: if isLandlord(userId)
+          || (isMember(userId) && scopeUnchanged() && (
+                mrole() == 'manager'
+                || (mrole() == 'office_admin' && oldInMyOffice())
+                // agent: edit tenants in scope but cannot move a tenant out; that is a request (moveOutRequests)
+                || (agentOldInScope()
+                    && request.resource.data.get('isActive', true) == resource.data.get('isActive', true))));
+        // Agents and caretakers never delete. The manager's "only without arrears" limit lives in the app + audit log
+        // (a tenant doc carries no arrears figure to check here).
+        allow delete: if isLandlord(userId)
+          || (isMember(userId) && (mrole() == 'manager' || (mrole() == 'office_admin' && oldInMyOffice())));
       }
 
       // ---- users/{userId}/invoices/{invoiceId}[/payments/{paymentId}] --------
-      // READ is granted by the collection-group rule further down.
+      // Invoice creation on a multi-user root goes through the first-come gate (contract 8.2): the doc must carry
+      // invoiceKeyHash and an invoiceKeys/{hash} doc for the same invoice must be created in the same batch.
+      function invoiceGateOk(userId, invoiceId) {
+        return request.resource.data.invoiceKeyHash is string
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/invoiceKeys/$(request.resource.data.invoiceKeyHash))
+          && getAfter(/databases/$(database)/documents/users/$(userId)/invoiceKeys/$(request.resource.data.invoiceKeyHash)).data.invoiceId == int(invoiceId);
+      }
+      // Nobody reverts a paid invoice by editing it: reversal is a payment reversal by the owner / office admin.
+      function notUnpaying() {
+        return !(resource.data.get('isPaid', false) == true && request.resource.data.get('isPaid', false) == false);
+      }
       match /invoices/{invoiceId} {
-        allow create, delete: if isLandlord(userId) || managesAsset(userId);
-        allow update: if isLandlord(userId) || managesAsset(userId)
-          // Walk-in rent payment: ANY operator may mark an invoice paid with
-          // exactly these fields (CYBER PaymentsSuccess.tsx).
-          // GAP: not verified against a real transaction. NEXT STEP: move the
-          //      "mark invoice paid" step into the Paystack webhook (PAY
-          //      functions, already server-side) and delete this branch.
-          || (isAgent()
-              && request.resource.data.isPaid == true
-              && request.resource.data.diff(resource.data).affectedKeys()
-                   .hasOnly(['isPaid', 'amountPaid', 'arrears', 'paidDate',
-                             'pdfUrl', 'paymentReference', 'updatedAt']));
+        allow read: if readsScoped(userId);
+        allow create: if (isLandlord(userId) && !multiUser(userId))
+          || (invoiceGateOk(userId, invoiceId)
+              && (isLandlord(userId)
+                  || (isMember(userId) && stampedByMe()
+                      && (mrole() == 'manager'
+                          || (mrole() == 'office_admin' && newInMyOffice())
+                          || agentNewInScope()))));
+        allow update: if (isLandlord(userId) && (!multiUser(userId) || notUnpaying()))
+          || (isMember(userId) && scopeUnchanged() && (
+                (mrole() == 'manager' && notUnpaying())
+                || (mrole() == 'office_admin' && oldInMyOffice())
+                || (agentOldInScope() && notUnpaying())));
+        // Paid invoices are never deleted on a multi-user root (reverse the payment instead).
+        allow delete: if resource.data.get('isPaid', false) == false
+          ? (isLandlord(userId)
+             || (isMember(userId) && (mrole() == 'manager' || (mrole() == 'office_admin' && oldInMyOffice()))))
+          : (isLandlord(userId) && !multiUser(userId));
 
+        // Payment gate (contract 8.2): paymentKeys/{fp} must be created in the same batch and point at THIS payment.
+        function paymentGateOk(paymentId) {
+          return request.resource.data.fp is string
+            && request.resource.data.uid == paymentId
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/paymentKeys/$(request.resource.data.fp))
+            && getAfter(/databases/$(database)/documents/users/$(userId)/paymentKeys/$(request.resource.data.fp)).data.paymentUid == paymentId;
+        }
         match /payments/{paymentId} {
-          allow read: if isLandlord(userId) || isAgent();
-          allow create, update, delete: if isLandlord(userId) || managesAsset(userId);
+          allow read: if readsScoped(userId) || isAgent();
+          // Single-user root: unchanged behaviour. Multi-user root: gate required, and the status must fit the role.
+          allow create: if (isLandlord(userId) && !multiUser(userId))
+            || (paymentGateOk(paymentId)
+                && (isLandlord(userId)
+                    || (isMember(userId) && stampedByMe() && (
+                          (request.resource.data.status == 'applied'
+                            && (mrole() == 'manager'
+                                || (mrole() == 'office_admin' && newInMyOffice())
+                                || agentNewInScope()))
+                          // caretaker: cash received is only a pending record until an approver confirms it
+                          || (mrole() == 'caretaker' && request.resource.data.status == 'pending_approval' && newAssignedToMe())))));
+          // Approvals and reversals only: status/notes. The amount and the fingerprint never change after creation.
+          allow update: if multiUser(userId)
+            && (isLandlord(userId)
+                || (isMember(userId)
+                    && (mrole() == 'manager' || (mrole() == 'office_admin' && oldInMyOffice()))))
+            && scopeUnchanged()
+            && request.resource.data.amount == resource.data.amount
+            && request.resource.data.get('fp', '') == resource.data.get('fp', '')
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['status', 'notes', 'reversalOf', 'updatedAt', 'updatedBy', 'rev', 'lastSyncTime']);
+          allow update: if isLandlord(userId) && !multiUser(userId);
+          allow delete: if isLandlord(userId) && !multiUser(userId);
         }
       }
+
+      // ---- first-come-first-served keys (contract 8.2). Create-only; the loser of a race gets permission-denied
+      //      on the second create inside its transaction and records a syncConflict instead. ----
+      match /paymentKeys/{fp} {
+        allow get: if isLandlord(userId) || isMember(userId);
+        allow create: if (isLandlord(userId) || isMember(userId))
+          && request.resource.data.keys().hasOnly(['paymentUid', 'invoiceKey', 'invoiceId', 'amount', 'at', 'actor', 'source', 'method', 'paymentDate'])
+          && request.resource.data.actor.uid == request.auth.uid
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/invoices/$(string(request.resource.data.invoiceId))/payments/$(request.resource.data.paymentUid));
+        allow update, delete: if false;
+      }
+      match /paymentNear/{nfp} {
+        allow get: if isLandlord(userId) || isMember(userId);
+        allow create: if (isLandlord(userId) || isMember(userId))
+          && request.resource.data.keys().hasOnly(['fp', 'paymentUid', 'amount', 'at', 'actor', 'source', 'method', 'paymentDate'])
+          && request.resource.data.actor.uid == request.auth.uid
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/paymentKeys/$(request.resource.data.fp))
+          && getAfter(/databases/$(database)/documents/users/$(userId)/paymentKeys/$(request.resource.data.fp)).data.paymentUid == request.resource.data.paymentUid;
+        allow update, delete: if false;
+      }
+      match /invoiceKeys/{keyHash} {
+        allow get: if isLandlord(userId) || isMember(userId);
+        allow create: if (isLandlord(userId) || isMember(userId))
+          && request.resource.data.keys().hasOnly(['invoiceKey', 'invoiceId', 'total', 'at', 'actor'])
+          && request.resource.data.actor.uid == request.auth.uid
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/invoices/$(string(request.resource.data.invoiceId)));
+        allow update, delete: if false;
+      }
+
+      // ---- conflicts, audit, notifications, move-out requests ----------------
+      match /syncConflicts/{conflictId} {
+        allow read: if isLandlord(userId)
+          || (isMember(userId) && (
+                mrole() in ['manager', 'accountant']
+                || (mrole() == 'office_admin' && resource.data.officeId == myOffice())
+                || resource.data.second.actor.uid == request.auth.uid));
+        // A writer that lost the race records it. Resolution is the pmsResolveConflict callable (Admin SDK).
+        allow create: if (isLandlord(userId) || isMember(userId))
+          && request.resource.data.status == 'open'
+          && request.resource.data.second.actor.uid == request.auth.uid
+          && request.resource.data.keys().hasAll(['id', 'kind', 'invoiceKey', 'propertyId', 'officeId', 'first', 'second', 'status', 'createdAt', 'nag'])
+          && (isLandlord(userId) || mrole() == 'manager' || newInMyOffice());
+        allow update, delete: if false;
+      }
+      match /audit/{entryId} {
+        allow read: if isLandlord(userId)
+          || (isMember(userId) && (
+                mrole() in ['manager', 'accountant']
+                || (mrole() == 'office_admin' && resource.data.officeId == myOffice())));
+        allow create: if (isLandlord(userId) || isMember(userId))
+          && request.resource.data.actor.uid == request.auth.uid
+          && request.resource.data.keys().hasAll(['at', 'actor', 'action', 'entity', 'summary', 'officeId']);
+        allow update, delete: if false;
+      }
+      match /notifications/{id} {
+        allow read: if (isLandlord(userId) || isMemberToken(userId)) && resource.data.toUid == request.auth.uid;
+        // Only "mark read". Persistent notifications are cleared at the source (the conflict), not here.
+        allow update: if (isLandlord(userId) || isMemberToken(userId))
+          && resource.data.toUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+          && resource.data.get('persistent', false) == false;
+        allow create, delete: if false;
+      }
+      match /moveOutRequests/{id} {
+        allow read: if isLandlord(userId)
+          || (isMember(userId) && (
+                mrole() in ['manager', 'accountant']
+                || (mrole() == 'office_admin' && resource.data.officeId == myOffice())
+                || resource.data.requestedBy.uid == request.auth.uid));
+        allow create: if (isLandlord(userId) || (isMember(userId) && mrole() != 'accountant'))
+          && request.resource.data.status == 'pending'
+          && request.resource.data.requestedBy.uid == request.auth.uid;
+        allow update, delete: if false;
+      }
+
+      // ---- offices, staff pay, rollups: written ONLY by Cloud Functions ------
+      match /offices/{officeId} {
+        allow read: if isLandlord(userId)
+          || (isMember(userId) && (mrole() in ['manager', 'accountant'] || resource.data.id == myOffice()));
+        allow write: if false;
+      }
+      match /staffPay/{memberUid} {
+        allow read: if isLandlord(userId)
+          || (isMember(userId) && (
+                mrole() == 'accountant'
+                || resource.data.memberUid == request.auth.uid
+                // office admin sees the pay of the agents of their own office (memberRole stamped by the server)
+                || (mrole() == 'office_admin' && resource.data.officeId == myOffice() && resource.data.memberRole == 'agent')));
+        allow write: if false;
+      }
+      match /rollups/{period}/offices/{id} {
+        allow read: if isLandlord(userId)
+          || (isMember(userId) && (mrole() in ['manager', 'accountant'] || (mrole() == 'office_admin' && id == myOffice())));
+        allow write: if false;
+      }
+      match /rollups/{period}/agents/{id} {
+        allow read: if isLandlord(userId)
+          || (isMember(userId) && (
+                mrole() in ['manager', 'accountant']
+                || id == request.auth.uid
+                || (mrole() == 'office_admin' && resource.data.officeId == myOffice())));
+        allow write: if false;
+      }
+      match /idCounters/{kind} { allow read, write: if false; }
+      match /idLeases/{leaseId} { allow read, write: if false; }
+      match /fanouts/{id}       { allow read, write: if false; }
 
       // ---- users/{userId}/transcripts/{propertyId}_{YYYY-MM} ----------------
       // Mirror of the agent's landlord transcript (written by PMS sync). Landlord Watch (Cloud Functions) reads it.
       match /transcripts/{transcriptId} {
-        allow read: if isLandlord(userId) || isAgent();
-        allow create, update, delete: if isLandlord(userId) || managesAsset(userId);
+        allow read: if isLandlord(userId) || isAgent()
+          || (isMember(userId) && (
+                mrole() in ['manager', 'accountant']
+                || (mrole() == 'office_admin' && resource.data.officeId == myOffice())));
+        allow create, update: if isLandlord(userId)
+          || (isMember(userId) && (
+                mrole() in ['manager', 'accountant']
+                || (mrole() == 'office_admin' && newInMyOffice())));
+        allow delete: if isLandlord(userId);
       }
 
       // ---- users/{userId}/businessExpenses/{uid} and externalIncomes/{uid} ----
-      // The agent's own books (accounting v2), synced by the PMS app. PRIVATE TO THE OWNER: unlike transcripts, an operator
-      // (managesAsset) has no business reading an agent's expenses or income. Doc id = the row's cross-device `uid`.
-      // No hard delete: a deletion is written as `deleted: true` (a tombstone) so it reaches the agent's other devices.
+      // The account's own books (accounting v2). Private to the owner, and now to the roles that keep the books:
+      // manager, accountant (account-wide) and office admin (own office). Operators have no access. Doc id = the row's
+      // cross-device `uid`. No hard delete: a deletion is a tombstone (`deleted: true`).
       function validMonth(m) {
         return m is string && m.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
       }
@@ -206,25 +471,38 @@ service cloud.firestore {
       function validFinanceText(t, max) {
         return t is string && t.size() > 0 && t.size() <= max;
       }
+      function booksReader(userId) {
+        return isLandlord(userId)
+          || (isMember(userId) && (mrole() in ['manager', 'accountant']
+                || (mrole() == 'office_admin' && resource.data.get('officeId', 'HO') == myOffice())));
+      }
+      function booksWriter(userId) {
+        return isLandlord(userId)
+          || (isMember(userId) && request.resource.data.get('createdBy', {}).get('uid', request.auth.uid) == request.auth.uid
+              && (mrole() in ['manager', 'accountant']
+                  || (mrole() == 'office_admin' && request.resource.data.get('officeId', 'HO') == myOffice())));
+      }
       match /businessExpenses/{docId} {
-        allow read: if isLandlord(userId);
-        allow create, update: if isLandlord(userId)
+        allow read: if booksReader(userId);
+        allow create, update: if booksWriter(userId)
           && request.resource.data.keys().hasOnly(['uid', 'userId', 'propertyId', 'month', 'description', 'amount', 'category',
-                                                    'isRecurring', 'endsMonth', 'notes', 'deleted', 'contentKey', 'updatedAt', 'lastSyncTime'])
+                                                    'isRecurring', 'endsMonth', 'notes', 'deleted', 'contentKey', 'updatedAt', 'lastSyncTime',
+                                                    'officeId', 'assignedAgentUids', 'createdBy', 'updatedBy', 'rev'])
           && request.resource.data.keys().hasAll(['uid', 'month', 'description', 'amount', 'category', 'deleted'])
           && request.resource.data.uid == docId
           && validMonth(request.resource.data.month)
           && validMoney(request.resource.data.amount)
           && validFinanceText(request.resource.data.description, 300)
-          && request.resource.data.category in ['office', 'marketing', 'maintenance', 'utilities', 'transport', 'professional', 'insurance', 'software', 'legal', 'other']
+          && request.resource.data.category in ['office', 'marketing', 'maintenance', 'utilities', 'transport', 'professional', 'insurance', 'software', 'legal', 'other', 'salary', 'agent_fee']
           && request.resource.data.deleted is bool;
         allow delete: if false;
       }
       match /externalIncomes/{docId} {
-        allow read: if isLandlord(userId);
-        allow create, update: if isLandlord(userId)
+        allow read: if booksReader(userId);
+        allow create, update: if booksWriter(userId)
           && request.resource.data.keys().hasOnly(['uid', 'userId', 'propertyId', 'month', 'incomeDate', 'source', 'description', 'amount',
-                                                    'notes', 'deleted', 'contentKey', 'updatedAt', 'lastSyncTime'])
+                                                    'notes', 'deleted', 'contentKey', 'updatedAt', 'lastSyncTime',
+                                                    'officeId', 'assignedAgentUids', 'createdBy', 'updatedBy', 'rev'])
           && request.resource.data.keys().hasAll(['uid', 'month', 'source', 'description', 'amount', 'deleted'])
           && request.resource.data.uid == docId
           && validMonth(request.resource.data.month)
@@ -262,12 +540,44 @@ service cloud.firestore {
     //      signed-in user as well. /invoices (top-level) is written by PAY
     //      functions only; /tenants holds tenant account docs (phone, ID number).
     // -------------------------------------------------------------------------
+    // MULTI-USER: members are EXCLUDED from these two rules. Rules are OR-ed, so leaving them in would let any member read every
+    // tenant and invoice of the account and make the office / assigned scope meaningless. Members read through the scoped
+    // per-user rules above.
     match /{path=**}/tenants/{tenantId} {
-      allow read: if signedIn();
+      allow read: if signedIn() && request.auth.token.get('role', '') != 'member';
     }
     match /{path=**}/invoices/{invoiceId} {
-      allow read: if signedIn();
+      allow read: if signedIn() && request.auth.token.get('role', '') != 'member';
     }
+    // -------------------------------------------------------------------------
+    // pms_agents / pms_officers / pms_staff / {uid} — members of a root account (contract section 5).
+    // Written ONLY by Cloud Functions (pmsCreateMember, pmsUpdateMember, ...). Readable by: the person, the owner,
+    // an office admin for the agents of their own office, a manager for caretakers, the accountant (names + roles).
+    // -------------------------------------------------------------------------
+    match /pms_agents/{uid} {
+      allow read: if signedIn() && (
+        request.auth.uid == uid
+        || isLandlord(resource.data.rootId)
+        || (isMember(resource.data.rootId) && (mrole() in ['manager', 'accountant']
+              || (mrole() == 'office_admin' && resource.data.officeId == myOffice()))));
+      allow write: if false;
+    }
+    match /pms_officers/{uid} {
+      allow read: if signedIn() && (
+        request.auth.uid == uid
+        || isLandlord(resource.data.rootId)
+        || (isMember(resource.data.rootId) && mrole() in ['manager', 'accountant']));
+      allow write: if false;
+    }
+    match /pms_staff/{uid} {
+      allow read: if signedIn() && (
+        request.auth.uid == uid
+        || isLandlord(resource.data.rootId)
+        || (isMember(resource.data.rootId) && (mrole() == 'accountant'
+              || (mrole() == 'manager' && resource.data.role == 'caretaker'))));
+      allow write: if false;
+    }
+
     // -------------------------------------------------------------------------
     // units/{ownerId}_{unitId}  — PUBLIC unit listing (vacant units can be listed for renting).
     // Read: anyone. Write/delete: nobody from a client; the mirrorPublicUnit Cloud Function (Admin SDK)

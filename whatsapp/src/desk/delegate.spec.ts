@@ -39,6 +39,8 @@ function world(over: Partial<Landlord> = {}) {
     saveSchedule: async (_u, d) => { s.schedules.push(d); },
     putExport: async (_u, name, csv) => { s.exports += 1; s.lastCsv = csv; return { downloadUrl: `https://files.test/${name}`, expiresAt: 1 }; },
     audit: async (e) => { s.audits.push(e.action); },
+      findOffice: async () => null, upsertProperty: async () => ({ propertyId: 0, ownerId: "", created: false, units: 0 }), createTenant: async () => ({ tenantId: 0, unitNumber: "" }),
+    updateTenant: async () => undefined, deleteTenant: async () => undefined, createInvoice: async () => ({ result: "created" as const }), attachInvoicePdf: async () => "attached" as const,
   } as DelegateStore;
   const sms: SmsPort = {
     normalizePhone: (r) => r.replace(/^0/, "254"),

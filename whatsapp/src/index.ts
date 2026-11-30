@@ -10,7 +10,7 @@ import axios from 'axios';
 import crypto from 'crypto';
 import { checkSafaricomPhone, toMsisdn } from './phone/safaricom';
 import { renewedExpiry } from './subscriptionExpiry';
-import { formatOwnerId, OWNER_ID_PATTERN } from './ownerId';
+import { allocateOwnerIdFor } from './ownerId';
 import {
   attachShortLink, buildShortUrl, isAllowedRedirectTarget, newShortCode, parseShortCode,
 } from './shortLink';
@@ -1421,28 +1421,19 @@ export const allocatePropertyOwnerId = onCall({
   let allowed = uid === userId
     || (!!owner && owner.firebaseAuthUid === uid)
     || (request.auth.token.role === "landlord" && request.auth.token.agentId === userId);
+  if (!allowed) {   // multi-user: an ACTIVE team member of this account (manager, caretaker, office admin, agent, accountant) may allocate too
+    for (const c of ["pms_staff", "pms_officers", "pms_agents"]) {
+      const m = (await db.collection(c).doc(uid).get()).data();
+      if (m && m.rootId === userId && m.status === "active") { allowed = true; break; }
+    }
+  }
   if (!allowed && owner?.cyberId) {
     const agentSnap = await db.collection("agents").doc(uid).get();
     allowed = agentSnap.exists && agentSnap.data()?.pId === owner.cyberId;
   }
   if (!allowed) throw new HttpsError("permission-denied", "You cannot manage this account");
 
-  const counterRef = db.collection("counters").doc("propertyOwnerId");
-  const indexRef = db.collection("propertyOwnerIds").doc(`${userId}_${propertyId}`);
-
-  const ownerId = await db.runTransaction(async (tx) => {
-    const existing = await tx.get(indexRef);
-    const known = existing.data()?.ownerId;
-    if (typeof known === "string" && OWNER_ID_PATTERN.test(known)) return known;
-
-    const counter = await tx.get(counterRef);
-    const next = Number(counter.data()?.last ?? 0) + 1;
-    const id = formatOwnerId(next);
-    tx.set(counterRef, { last: next }, { merge: true });
-    tx.set(indexRef, { ownerId: id, userId, propertyId, createdAt: admin.firestore.FieldValue.serverTimestamp() });
-    tx.set(db.collection("propertyOwnerIds").doc(id), { ownerId: id, userId, propertyId, createdAt: admin.firestore.FieldValue.serverTimestamp() });
-    return id;
-  });
+  const ownerId = await allocateOwnerIdFor(db, userId, propertyId);
 
   return { ownerId };
 });

@@ -20,6 +20,24 @@ function requireUid(request: CallableRequest<unknown>): string {
   return uid;
 }
 
+/**
+ * Support agents are the ACCOUNT OWNER's decision: a manager, caretaker, office admin, agent or accountant (any team member, whatever
+ * their status) is refused, even though they are signed in. A member has a `users/{nid}` doc of their own, so without this a member
+ * could attach a desk to their own empty account (and assignLandlordCode would mint a code for it).
+ */
+export async function assertOwnerCaller(token: Record<string, unknown> | undefined, uid: string, isMember: (uid: string) => Promise<boolean>): Promise<void> {
+  if (token?.role === "member" || (await isMember(uid))) throw new HttpsError("permission-denied", "Only the account owner can manage support agents");
+}
+const MEMBER_COLLECTIONS = ["pms_staff", "pms_officers", "pms_agents"];
+async function requireOwnerUid(request: CallableRequest<unknown>): Promise<string> {
+  const uid = requireUid(request);
+  await assertOwnerCaller(request.auth?.token as Record<string, unknown> | undefined, uid, async (u) => {
+    for (const c of MEMBER_COLLECTIONS) { const s = await fs().collection(c).doc(u).get(); if (s.exists && s.get("status") !== "removed") return true; }
+    return false;
+  });
+  return uid;
+}
+
 /** Stored agents ordered by when they were added (the first one is the default desk for requests). */
 export function orderedAgents(map: Record<string, StoredAgent> | undefined): SupportAgentView[] {
   return Object.entries(map ?? {})
@@ -39,7 +57,7 @@ async function findActiveDesk(code: string): Promise<{ agentId: string; name: st
 
 export const addSupportAgent = onCall(callableOpts, async (request: CallableRequest<{ agentCode?: string }>) => {
   try {
-    const uid = requireUid(request);
+    const uid = await requireOwnerUid(request);
     const code = normaliseDeskCode(request.data?.agentCode);
     if (!isDeskCode(code)) throw new DeskError("invalid_argument", "Enter a desk code like COG-0001");
     if (code === DESK_TOP_CODE) throw new DeskError("invalid_argument", "COG-0000 is always connected and cannot be added");
@@ -65,7 +83,7 @@ export const addSupportAgent = onCall(callableOpts, async (request: CallableRequ
 
 export const removeSupportAgent = onCall(callableOpts, async (request: CallableRequest<{ agentCode?: string }>) => {
   try {
-    const uid = requireUid(request);
+    const uid = await requireOwnerUid(request);
     const code = normaliseDeskCode(request.data?.agentCode);
     if (code === DESK_TOP_CODE) throw new DeskError("invalid_argument", "COG-0000 is always connected and cannot be removed");
     if (!isDeskCode(code)) throw new DeskError("invalid_argument", "Enter a desk code like COG-0001");
@@ -86,7 +104,7 @@ export const removeSupportAgent = onCall(callableOpts, async (request: CallableR
 
 export const listSupportAgents = onCall(callableOpts, async (request: CallableRequest<unknown>): Promise<ListSupportAgentsResult> => {
   try {
-    const uid = requireUid(request);
+    const uid = await requireOwnerUid(request);
     const landlordCode = await assignLandlordCode(uid);
     const snap = await fs().collection("users").doc(uid).get();
     return { agents: [TOP_VIEW, ...orderedAgents(snap.get("supportAgents"))], landlordCode, maxAgents: MAX_SUPPORT_AGENTS };

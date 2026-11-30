@@ -6,7 +6,8 @@ import { PMS_USER_LIMITS, type PmsTier } from "./constants";
 
 export interface ImportRow { [column: string]: string | number | null }
 export interface ImportError { row: number; field: string; reason: string; suggestion?: string }
-export interface PropertyRec { id: string; name: string; isRestricted: boolean }
+/** `officeId` / `assignedAgentUids` are the multi-user denormalised fields; absent on single-user accounts (= HO, nobody assigned). */
+export interface PropertyRec { id: string; name: string; isRestricted: boolean; officeId?: string; assignedAgentUids?: string[] }
 export interface ExistingTenant { id: string; propertyId: string; isRestricted: boolean }
 export interface TenantContext { tier: string; properties: PropertyRec[]; existingTenants: ExistingTenant[] }
 export interface NewTenant {

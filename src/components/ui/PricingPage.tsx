@@ -9,6 +9,7 @@ import { initializeApp } from 'firebase/app';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import RentTransactionFees from './RentTransactionFees';
 import SmsPurchaseModal from '../../pages/sms/SmsPurchaseModal';
+import { teamLine, CUSTOM_PLAN_BLURB } from './planTeamLines';
 
 interface PricingModalProps {
   isOpen: boolean;
@@ -1239,6 +1240,12 @@ const PricingModal: React.FC<PricingModalProps> = ({
                                 {plan.limits.sync ? 'Cloud Sync' : 'Local Only'}
                               </span>
                             </div>
+                            {teamLine(plan.id) && (
+                              <div className="flex items-center">
+                                <Users className="h-3 w-3 text-orange-600 dark:text-orange-400 mr-1" />
+                                <span>{teamLine(plan.id)}</span>
+                              </div>
+                            )}
                           </div>
 
                           <div className="space-y-2 mb-4">
@@ -1281,6 +1288,17 @@ const PricingModal: React.FC<PricingModalProps> = ({
                       </div>
                     );
                   })}
+                </div>
+
+                <div className="mb-6 rounded-xl border border-line bg-surface p-4 text-center" aria-label="Custom plan">
+                  <h3 className="text-lg font-bold text-ink">Custom</h3>
+                  <p className="mx-auto mt-1 max-w-xl text-sm text-ink-muted">{CUSTOM_PLAN_BLURB}</p>
+                  <button
+                    onClick={() => window.open('https://wa.me/254791286165?text=' + encodeURIComponent('Hello, I would like a custom Plot Yangu plan for my agency.'), '_blank')}
+                    className="mt-3 rounded-lg bg-purple-600 px-4 py-2 text-sm font-medium text-white hover:bg-purple-700"
+                  >
+                    Talk to us
+                  </button>
                 </div>
 
                 <div className="mb-6">
