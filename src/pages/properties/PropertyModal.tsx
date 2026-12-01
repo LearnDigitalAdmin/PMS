@@ -13,6 +13,7 @@ interface PropertyFormData {
   companyId?: number;
   billingMode: 'rent_only' | 'full';
   ownerPhone: string;
+  officeId?: string;
 }
 
 interface PropertyModalProps {
@@ -36,6 +37,10 @@ interface PropertyModalProps {
   unitError?: string;
   /** True in the edit modal: new units are optional there. */
   isEdit?: boolean;
+  /** Agency accounts: offices a new property can be placed in ('HO' is always offered). */
+  offices?: { id: string; name: string }[];
+  /** Office preselected in the picker (the header office switcher's choice). */
+  defaultOfficeId?: string;
 }
 
 const PropertyModal: React.FC<PropertyModalProps> = memo(({
@@ -56,7 +61,9 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
   unitSpecs,
   setUnitSpecs,
   unitError,
-  isEdit
+  isEdit,
+  offices,
+  defaultOfficeId
 }) => {
   if (!isOpen) return null;
 
@@ -216,6 +223,22 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
               className="hidden"
             />
           </div>
+
+          {/* Office (agency accounts, new property only) */}
+          {!isEdit && offices && offices.length > 0 && (
+            <div>
+              <label className="block text-sm font-medium text-ink-soft mb-2">Office *</label>
+              <select
+                value={formData.officeId ?? defaultOfficeId ?? 'HO'}
+                onChange={(e) => handleInputChange('officeId', e.target.value)}
+                className="w-full px-3 py-3 border border-line rounded-xl bg-surface text-ink"
+              >
+                <option value="HO">Head Office</option>
+                {offices.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+              </select>
+              <p className="mt-1 text-xs text-ink-subtle">Its units, tenants and invoices follow this office.</p>
+            </div>
+          )}
 
           {/* Billing Mode */}
           <div>

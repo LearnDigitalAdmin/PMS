@@ -28,6 +28,8 @@ import { useNavigate } from 'react-router-dom';
 import PricingModal from '../../components/ui/PricingPage';
 import SummariesModal from './Summaries';
 import TrialStatsBanner from '../../components/ui/TrialStatsBanner';
+import { useSession } from '../shared/ports';
+import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
 
 interface PropertyListProps {
   onNavigateToProperty: (property: PropertyWithUnits) => void;
@@ -45,6 +47,7 @@ interface PropertyFormData {
   companyId?: number;
   billingMode: 'rent_only' | 'full';
   ownerPhone: string;
+  officeId?: string;
 }
 
 interface EnhancedProperty extends PropertyWithUnits {
@@ -74,6 +77,9 @@ const Properties: React.FC<PropertyListProps> = ({
   const [propertyId, setPropertyId] = useState<number>(0);
   const [showPricingModal, setShowPricingModal] = useState(false);
   const [showSummariesModal, setShowSummariesModal] = useState(false);
+  const { offices, accountType } = useSession();
+  const { officeId: headerOfficeId } = useOfficeFilter();
+  const officeChoices = accountType === 'agency' ? offices : [];
   const [formData, setFormData] = useState<PropertyFormData>({
     name: '',
     address: '',
@@ -286,7 +292,8 @@ const Properties: React.FC<PropertyListProps> = ({
         maxUnits: unitSpecs.reduce((sum, u) => sum + u.count, 0),
         units: unitSpecs,
         billingMode: formData.billingMode,
-        ownerPhone: formData.ownerPhone
+        ownerPhone: formData.ownerPhone,
+        officeId: formData.officeId ?? headerOfficeId ?? undefined
       };
 
       // Pull any properties created elsewhere (e.g. Samuhia Desk) first, so the next local ID can't collide with one
@@ -827,6 +834,8 @@ const Properties: React.FC<PropertyListProps> = ({
         isOpen={showAddModal}
         onClose={handleCloseAddModal}
         title="Add New Property"
+        offices={officeChoices}
+        defaultOfficeId={headerOfficeId}
         onSubmit={handleAddProperty}
         formData={formData}
         setFormData={setFormData}

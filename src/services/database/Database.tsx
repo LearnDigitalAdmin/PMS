@@ -2776,6 +2776,12 @@ async checkUserLimits(userId: number): Promise<{
     throw new Error('User with this email already exists');
   }
 
+  // users.id is the National ID, so check it too (the email check alone misses this)
+  const existingIdResult = await this.db!.query('SELECT id FROM users WHERE id = ?', [String(data.user.id)]);
+  if (existingIdResult.values && existingIdResult.values.length > 0) {
+    throw new Error('An account with this National ID already exists on this device. Please sign in instead.');
+  }
+
   const passwordHash = await this.hashPassword(data.user.password);
 
   const statements = [
@@ -2785,7 +2791,7 @@ async checkUserLimits(userId: number): Promise<{
         VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0)
       `,
       values: [
-        data.user.id,
+        String(data.user.id),
         data.user.name.trim(),
         normalizedEmail,
         data.user.phone || '',
