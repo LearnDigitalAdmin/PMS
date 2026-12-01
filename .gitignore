@@ -1,5 +1,7 @@
 # Logs
 logs
+# the Logs screen (conflicts + audit) lives in src/pages/logs: do not let the generic 'logs' rule above drop it
+!src/pages/logs/
 *.log
 npm-debug.log*
 yarn-debug.log*

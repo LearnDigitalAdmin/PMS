@@ -1,7 +1,7 @@
 // PMS MULTI-USER — shared types and constants. Source of truth: MULTIUSER_CONTRACT.md v1.0.0 (section 2, 3.2).
 // Pure module: no imports, no runtime dependencies, erasable syntax only (runs under node --experimental-strip-types).
 
-export const CONTRACT_VERSION = '1.0.3';
+export const CONTRACT_VERSION = '1.0.4';
 export const HO_OFFICE_ID = 'HO';
 
 export type AccountType = 'landlord' | 'agency';

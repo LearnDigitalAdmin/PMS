@@ -84,7 +84,7 @@ class AccountingService {
 
     // Direct payments: the manual ledger, netted per invoice so a reversal (negative row) is honoured.
     const manual = await database.db!.query(
-      `SELECT invoice_id, SUM(amount) AS amount, MAX(payment_date) AS last_date FROM payments WHERE invoice_id IN (${marks}) GROUP BY invoice_id`,
+      `SELECT invoice_id, SUM(amount) AS amount, MAX(payment_date) AS last_date FROM payments WHERE invoice_id IN (${marks}) AND COALESCE(status, 'applied') = 'applied' GROUP BY invoice_id`,
       invoiceIds
     );
     for (const r of manual.values || []) {

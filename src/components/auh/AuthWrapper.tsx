@@ -1,5 +1,7 @@
 // components/auth/AuthWrapper.tsx - Enhanced with Firebase Auth + Multi-Device Support
 import React, { useState, useEffect, useContext, useCallback, useRef } from 'react';
+import { bootstrapSession, clearSession } from '../../services/multiuser/sessionStore';
+import { adaptMemberLogin } from '../../services/multiuser/memberLogin';
 import { database } from '../../services/database/Database';
 import { firebaseSyncService, functions } from '../../services/database/FirebaseSync';
 import SignInScreen from './SignInScreen';
@@ -408,6 +410,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   // Create/Update local user from Firestore data - COMPLETE REPLACEMENT
   const createLocalUserFromFirestore = async (firestoreUser: any, password: string): Promise<User | null> => {
     try {
+      // A member signs in to the ROOT account they were added to (see multiuser/memberLogin.ts); everyone else passes through.
+      firestoreUser = await adaptMemberLogin(firestoreUser);
       console.log('Creating/updating local user from Firestore data - COMPLETE REPLACEMENT');
       
       // Check if user already exists locally (by ID or email)
@@ -623,9 +627,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (firebaseUser) {
         console.log('🔐 Firebase Auth state: User signed in', firebaseUser.email);
+        void bootstrapSession(firebaseUser);   // multi-user context: role, root, offices (cached copy when offline)
         setFirebaseAuthReady(true);
       } else {
         console.log('🔐 Firebase Auth state: No user signed in');
+        clearSession();
         setFirebaseAuthReady(true);
       }
     });

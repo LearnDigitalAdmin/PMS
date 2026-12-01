@@ -361,9 +361,9 @@ test('mu: a token claiming a different role than the member doc cannot read staf
 const stamp = (uid, role, officeId) => ({ createdBy: act(uid, role, officeId), updatedBy: act(uid, role, officeId), rev: 1, updatedAt: 't' });
 test('mu: agent creates a tenant in scope with stamps; not without stamps; not outside scope', async () => {
   await assertSucceeds(setDoc(doc(AG1(), `${T}/tenants/t9`), { name: 'N', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isActive: true, ...stamp('AG1', 'agent', 'nbi') }));
-  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t9`), { name: 'N', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isActive: true }));
-  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t9`), { name: 'N', propertyId: 20, officeId: 'mbs', assignedAgentUids: [], isActive: true, ...stamp('AG1', 'agent', 'nbi') }));
-  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t9`), { name: 'N', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isActive: true, ...stamp('MGR', 'manager', 'HO') }));
+  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t10`), { name: 'N', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isActive: true }));
+  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t11`), { name: 'N', propertyId: 20, officeId: 'mbs', assignedAgentUids: [], isActive: true, ...stamp('AG1', 'agent', 'nbi') }));
+  await assertFails(setDoc(doc(AG1(), `${T}/tenants/t12`), { name: 'N', propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isActive: true, ...stamp('MGR', 'manager', 'HO') }));
 });
 test('mu: agent edits a tenant in scope but cannot delete, re-scope or move the tenant out', async () => {
   await assertSucceeds(updateDoc(doc(AG1(), `${T}/tenants/t1`), { name: 'T1b' }));
@@ -459,17 +459,18 @@ test('mu: nobody un-pays a paid invoice by editing it; agents edit unpaid invoic
   await assertFails(updateDoc(doc(AG1(), `${T}/invoices/502`), { amount: 1 }));
 });
 test('mu: invoice creation on a multi-user root needs the invoice-key gate', async () => {
+  const db1 = AG1(), db2 = AG2();
   const a = act('AG1', 'agent', 'nbi');
   const inv = { propertyId: 10, officeId: 'nbi', assignedAgentUids: ['AG1'], isPaid: false, amount: 100, invoiceKeyHash: 'H1', createdBy: a, updatedBy: a, rev: 1, updatedAt: 't' };
-  await assertFails(setDoc(doc(AG1(), `${T}/invoices/601`), inv));
-  const b = writeBatch(AG1());
-  b.set(doc(AG1(), `${T}/invoiceKeys/H1`), { invoiceKey: '10:1:2026-12', invoiceId: 601, total: 100, at: 't', actor: a });
-  b.set(doc(AG1(), `${T}/invoices/601`), inv);
+  await assertFails(setDoc(doc(db1, `${T}/invoices/601`), inv));
+  const b = writeBatch(db1);
+  b.set(doc(db1, `${T}/invoiceKeys/H1`), { invoiceKey: '10:1:2026-12', invoiceId: 601, total: 100, at: 't', actor: a });
+  b.set(doc(db1, `${T}/invoices/601`), inv);
   await assertSucceeds(b.commit());
-  const b2 = writeBatch(AG2());
+  const b2 = writeBatch(db2);
   const a2 = act('AG2', 'agent', 'nbi');
-  b2.set(doc(AG2(), `${T}/invoiceKeys/H1`), { invoiceKey: '10:1:2026-12', invoiceId: 602, total: 120, at: 't', actor: a2 });
-  b2.set(doc(AG2(), `${T}/invoices/602`), { ...inv, assignedAgentUids: [], invoiceKeyHash: 'H1', createdBy: a2, updatedBy: a2 });
+  b2.set(doc(db2, `${T}/invoiceKeys/H1`), { invoiceKey: '10:1:2026-12', invoiceId: 602, total: 120, at: 't', actor: a2 });
+  b2.set(doc(db2, `${T}/invoices/602`), { ...inv, assignedAgentUids: [], invoiceKeyHash: 'H1', createdBy: a2, updatedBy: a2 });
   await assertFails(b2.commit());
 });
 
@@ -547,8 +548,9 @@ test('mu: id leases, counters, rollups and fanouts cannot be touched by clients;
   await assertFails(setDoc(doc(OWNER(), `${T}/idCounters/property`), { next: 1 }));
   await assertFails(getDoc(doc(OWNER(), `${T}/idLeases/l1`)));
   await env.withSecurityRulesDisabled(async (c) => {
-    await setDoc(doc(c.firestore(), `${T}/rollups/2026-11/offices/nbi`), { collected: 1 });
-    await setDoc(doc(c.firestore(), `${T}/rollups/2026-11/agents/AG1`), { officeId: 'nbi', collected: 1 });
+    const adb = c.firestore();
+    await setDoc(doc(adb, `${T}/rollups/2026-11/offices/nbi`), { collected: 1 });
+    await setDoc(doc(adb, `${T}/rollups/2026-11/agents/AG1`), { officeId: 'nbi', collected: 1 });
   });
   await assertSucceeds(getDoc(doc(OFA(), `${T}/rollups/2026-11/offices/nbi`)));
   await assertFails(getDoc(doc(OFB(), `${T}/rollups/2026-11/offices/nbi`)));
@@ -590,4 +592,31 @@ test('mu: the owner cannot grant themselves accounts features from the browser',
   }
   await assertFails(setDoc(doc(as('newguy'), 'users/newguy'), { tier: 'free', type: 'free', accountType: 'agency' }));
   await assertSucceeds(setDoc(doc(as('newguy'), 'users/newguy'), { tier: 'free', type: 'free' }));
+});
+
+
+// ---- journal entries (accounting adjustments, contract 17.5)
+test('mu: journal entries: accountant and owner write; others cannot; reads by books roles; tombstone only', async () => {
+  const j = (uid, who, off = 'HO', over = {}) => ({ uid, period: '2026-11', officeId: off, account: 'Bank charges', amount: -350, note: 'Paystack settlement fee', createdBy: act(who.uid, who.role, who.off ?? 'HO'), createdAt: 't', deleted: false, ...over });
+  await assertSucceeds(setDoc(doc(ACC(), `${T}/journalEntries/j1`), j('j1', { uid: 'ACC', role: 'accountant' })));
+  await assertSucceeds(setDoc(doc(OWNER(), `${T}/journalEntries/j2`), j('j2', { uid: '900', role: 'owner' }, 'nbi')));
+  await assertFails(setDoc(doc(AG1(), `${T}/journalEntries/j3`), j('j3', { uid: 'AG1', role: 'agent', off: 'nbi' }, 'nbi')));
+  await assertFails(setDoc(doc(MGR(), `${T}/journalEntries/j4`), j('j4', { uid: 'MGR', role: 'manager' })));
+  await assertFails(setDoc(doc(OFA(), `${T}/journalEntries/j5`), j('j5', { uid: 'OFA', role: 'office_admin', off: 'nbi' }, 'nbi')));
+  await assertFails(setDoc(doc(ACC(), `${T}/journalEntries/j6`), j('j6', { uid: 'ACC', role: 'accountant' }, 'HO', { amount: 0 })));
+  await assertFails(setDoc(doc(ACC(), `${T}/journalEntries/j7`), j('j7', { uid: 'ACC', role: 'accountant' }, 'HO', { note: 'no' })));
+  await assertFails(setDoc(doc(ACC(), `${T}/journalEntries/j8`), j('j8', { uid: 'MGR', role: 'manager' })));   // forged author
+  await assertFails(setDoc(doc(ACC(), `${T}/journalEntries/j9`), { ...j('j9', { uid: 'ACC', role: 'accountant' }), extra: 1 }));
+  await assertSucceeds(getDoc(doc(MGR(), `${T}/journalEntries/j1`)));
+  await assertSucceeds(getDoc(doc(OFA(), `${T}/journalEntries/j2`)));
+  await assertFails(getDoc(doc(OFB(), `${T}/journalEntries/j2`)));
+  await assertFails(getDoc(doc(AG1(), `${T}/journalEntries/j1`)));
+  await assertSucceeds(updateDoc(doc(ACC(), `${T}/journalEntries/j1`), { deleted: true }));
+  await assertFails(updateDoc(doc(ACC(), `${T}/journalEntries/j2`), { amount: 1 }));
+  await assertFails(deleteDoc(doc(OWNER(), `${T}/journalEntries/j2`)));
+});
+test('mu: office admin can LIST the books of their office with a provable query', async () => {
+  await env.withSecurityRulesDisabled(async (c) => setDoc(doc(c.firestore(), `${T}/businessExpenses/ex1`), { uid: 'ex1', officeId: 'nbi', month: '2026-11', description: 'x', amount: 1, category: 'office', deleted: false }));
+  await assertSucceeds(getDocs(query(collection(OFA(), `${T}/businessExpenses`), where('officeId', '==', 'nbi'))));
+  await assertFails(getDocs(collection(OFA(), `${T}/businessExpenses`)));
 });

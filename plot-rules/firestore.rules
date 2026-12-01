@@ -474,7 +474,7 @@ service cloud.firestore {
       function booksReader(userId) {
         return isLandlord(userId)
           || (isMember(userId) && (mrole() in ['manager', 'accountant']
-                || (mrole() == 'office_admin' && resource.data.get('officeId', 'HO') == myOffice())));
+                || (mrole() == 'office_admin' && resource.data.officeId == myOffice())));   // direct field: queries can prove it
       }
       function booksWriter(userId) {
         return isLandlord(userId)
@@ -510,6 +510,29 @@ service cloud.firestore {
           && validFinanceText(request.resource.data.description, 300)
           && validFinanceText(request.resource.data.source, 60)
           && request.resource.data.deleted is bool;
+        allow delete: if false;
+      }
+
+      // ---- users/{userId}/journalEntries/{uid}: accounting adjustments (contract 17.5) -------------------------------------
+      // Owner and accountant write (capability accounting.adjust); reads follow the books. Tombstone only: no hard delete.
+      match /journalEntries/{docId} {
+        allow read: if isLandlord(userId)
+          || (isMember(userId) && (mrole() in ['manager', 'accountant']
+                || (mrole() == 'office_admin' && resource.data.officeId == myOffice())));
+        allow create: if (isLandlord(userId) || (isMember(userId) && mrole() == 'accountant'))
+          && request.resource.data.keys().hasOnly(['uid', 'period', 'officeId', 'account', 'amount', 'note', 'createdBy', 'createdAt', 'deleted'])
+          && request.resource.data.keys().hasAll(['uid', 'period', 'officeId', 'account', 'amount', 'note', 'createdBy', 'createdAt', 'deleted'])
+          && request.resource.data.uid == docId
+          && validMonth(request.resource.data.period)
+          && request.resource.data.amount is number && request.resource.data.amount != 0 && request.resource.data.amount > -1000000000 && request.resource.data.amount < 1000000000
+          && validFinanceText(request.resource.data.account, 60)
+          && validFinanceText(request.resource.data.note, 300) && request.resource.data.note.size() >= 5
+          && request.resource.data.deleted == false
+          && request.resource.data.createdBy.uid == request.auth.uid;
+        // a correction is a tombstone (deleted: true); nothing else may change
+        allow update: if (isLandlord(userId) || (isMember(userId) && mrole() == 'accountant'))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted'])
+          && request.resource.data.deleted == true;
         allow delete: if false;
       }
 

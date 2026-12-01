@@ -27,6 +27,9 @@ import {
   deleteObject 
 } from 'firebase/storage';
 import { database } from '../database/Database';
+import { currentSession } from '../multiuser/runtime';
+import { scopePlan } from '../multiuser/scope';
+import { createInvoiceViaGate, uploadPaymentsViaGate } from '../multiuser/moneySync';
 import { accountingService } from './AccountingService';
 import { syncCoordinator } from '../sync/SyncCoordinator';
 import { generateInvoicePDF } from '../pdf/PDFService';
@@ -111,11 +114,13 @@ export const USER_LIMITS: Record<UserTier, { properties: number; tenantsPerPrope
   solo: { properties: 1, tenantsPerProperty: 20, totalTenants: 20, storage: true },
   pro: { properties: 16, tenantsPerProperty: 20, totalTenants: 300, storage: true },
   // Enterprise: unlimited properties, but at most 1,000 tenants (= 1,000 units) in total across them.
-  enterprise: { properties: -1, tenantsPerProperty: -1, totalTenants: 1000, storage: true }
+  enterprise: { properties: -1, tenantsPerProperty: -1, totalTenants: 1000, storage: true },
+  // Custom (contract 3.2): sized per account by Samuhia; the app does not cap it (entitlements are enforced server-side).
+  custom: { properties: -1, tenantsPerProperty: -1, totalTenants: -1, storage: true }
 };
 
 export type UserType = 'free' | 'paid';
-export type UserTier = 'free' | 'low' | 'business' | 'solo' | 'pro' | 'enterprise';
+export type UserTier = 'free' | 'low' | 'business' | 'solo' | 'pro' | 'enterprise' | 'custom';
 
 export interface SyncStatus {
   lastDownloadTime: string;
@@ -496,13 +501,82 @@ cleanup(userId?: number): void {
   // NOTE: these queries deliberately have NO orderBy. Firestore silently drops every document that
   // lacks the ordered field, so ordering by 'lastSyncTime' made any document written by another
   // client (Desk) invisible to the app. We fetch everything and order by ID locally instead.
+  // ==================== MULTI-USER (MULTIUSER_CONTRACT) ====================
+
+  /** The signed-in session, only when the account is multi-user. Single-user accounts return null and keep today's behaviour. */
+  private mu() {
+    const s = currentSession();
+    return s && s.multiUser ? s : null;
+  }
+
+  /** Narrow a read to the member's scope so the Firestore rules can prove it (contract 6). Account-wide roles: unchanged. */
+  private scopedQ(ref: any): any {
+    const s = this.mu();
+    if (!s) return ref;
+    const plan = scopePlan({ uid: s.uid, role: s.role, officeId: s.officeId, scope: s.scope });
+    if (plan.mode === 'office') return query(ref, where('officeId', '==', plan.value));
+    if (plan.mode === 'assigned') return query(ref, where('assignedAgentUids', 'array-contains', plan.value));
+    return ref;
+  }
+
+  /** Which sections this role may WRITE (mirrors the rules, so one denied write never fails a whole batch). */
+  private uploadPlan(): { userData: boolean; properties: boolean; tenants: boolean; invoices: boolean; invoiceDocs: boolean; transcripts: boolean; finance: boolean } {
+    const s = this.mu();
+    if (!s || s.role === 'owner') return { userData: true, properties: true, tenants: true, invoices: true, invoiceDocs: true, transcripts: true, finance: true };
+    switch (s.role) {
+      case 'manager': return { userData: false, properties: true, tenants: true, invoices: true, invoiceDocs: true, transcripts: true, finance: true };
+      case 'office_admin': return { userData: false, properties: true, tenants: true, invoices: true, invoiceDocs: true, transcripts: true, finance: true };
+      case 'agent': return { userData: false, properties: false, tenants: true, invoices: true, invoiceDocs: true, transcripts: false, finance: false };
+      case 'caretaker': return { userData: false, properties: false, tenants: false, invoices: true, invoiceDocs: false, transcripts: false, finance: false }; // pending payments only
+      case 'accountant': return { userData: false, properties: false, tenants: false, invoices: false, invoiceDocs: false, transcripts: true, finance: true };
+      default: return { userData: false, properties: false, tenants: false, invoices: false, invoiceDocs: false, transcripts: false, finance: false };
+    }
+  }
+
+  /** Scope + actor columns of a local row as Firestore fields, for NEW documents only (existing docs keep their server-side scope). */
+  private async stampFields(table: 'properties' | 'units' | 'tenants' | 'invoices', id: number): Promise<Record<string, unknown>> {
+    const s = this.mu();
+    if (!s) return {};
+    const r = await database.db!.query(`SELECT office_id, assigned_agent_uids, created_by FROM ${table} WHERE id = ?`, [id]);
+    const row: any = r.values?.[0];
+    if (!row) return {};
+    let uids: string[] = [];
+    try { uids = JSON.parse(String(row.assigned_agent_uids || '[]')); } catch { uids = []; }
+    const actor = { uid: s.uid, role: s.role, officeId: s.officeId };
+    let created = actor;
+    try { const c = JSON.parse(String(row.created_by || 'null')); if (c && c.uid === s.uid) created = c; } catch { /* keep actor */ }
+    return { officeId: row.office_id || 'HO', assignedAgentUids: uids, createdBy: created, updatedBy: actor, rev: 1, updatedAt: new Date().toISOString() };
+  }
+
+  /** Download side: copy the cloud's scope columns onto the local row (office, assignees, who created it). */
+  private async applyCloudStamp(table: 'properties' | 'units' | 'tenants' | 'invoices' | 'payments', where: { col: string; val: unknown }, data: any): Promise<void> {
+    if (!data || (data.officeId === undefined && data.assignedAgentUids === undefined)) return;
+    try {
+      await database.db!.run(
+        `UPDATE ${table} SET office_id = ?, assigned_agent_uids = ?, created_by = COALESCE(?, created_by), updated_by = COALESCE(?, updated_by) WHERE ${where.col} = ?`,
+        [data.officeId || 'HO', JSON.stringify(Array.isArray(data.assignedAgentUids) ? data.assignedAgentUids : []),
+         data.createdBy ? JSON.stringify(data.createdBy) : null, data.updatedBy ? JSON.stringify(data.updatedBy) : null, where.val],
+      );
+    } catch (error) {
+      console.warn(`⚠️ Could not store scope for ${table} ${String(where.val)}:`, error);
+    }
+  }
+
+  /** Tenant fields the mapped Tenant does not carry: the screening checklist (contract 11). */
+  private async tenantExtraFields(id: number): Promise<Record<string, unknown>> {
+    const r = await database.db!.query('SELECT screening FROM tenants WHERE id = ?', [id]);
+    const raw: any = r.values?.[0]?.screening;
+    if (!raw) return {};
+    try { return { screening: JSON.parse(String(raw)) }; } catch { return {}; }
+  }
+
   private sortByLocalId(docs: any[]): any[] {
     return [...docs].sort((a, b) => Number(a.data()?.localId ?? a.data()?.id ?? 0) - Number(b.data()?.localId ?? b.data()?.id ?? 0));
   }
 
   private async downloadProperties(userId: number): Promise<number> {
     try {
-      const snapshot = await getDocs(collection(db, 'users', userId.toString(), 'properties'));
+      const snapshot = await getDocs(this.scopedQ(collection(db, 'users', userId.toString(), 'properties')));
       
       let count = 0;
       for (const docSnap of this.sortByLocalId(snapshot.docs)) {
@@ -521,9 +595,9 @@ cleanup(userId?: number): void {
 
   private async downloadUnits(userId: number, firestorePropertyId: string, localPropertyId: number): Promise<void> {
     try {
-      const snapshot = await getDocs(
+      const snapshot = await getDocs(this.scopedQ(
         collection(db, 'users', userId.toString(), 'properties', firestorePropertyId, 'units')
-      );
+      ));
 
       for (const docSnap of this.sortByLocalId(snapshot.docs)) {
         const data = docSnap.data();
@@ -539,6 +613,7 @@ cleanup(userId?: number): void {
         }
 
         const ok = await this.upsertUnit(localPropertyId, data);
+        if (ok) await this.applyCloudStamp('units', { col: 'id', val: data.localId }, data);
         if (ok && unclaimed) await this.claimDeskDoc(docSnap.ref);
       }
     } catch (error) {
@@ -565,7 +640,7 @@ cleanup(userId?: number): void {
 
   private async downloadTenants(userId: number): Promise<number> {
     try {
-      const snapshot = await getDocs(collection(db, 'users', userId.toString(), 'tenants'));
+      const snapshot = await getDocs(this.scopedQ(collection(db, 'users', userId.toString(), 'tenants')));
       
       let count = 0;
       for (const docSnap of this.sortByLocalId(snapshot.docs)) {
@@ -581,7 +656,7 @@ cleanup(userId?: number): void {
 
   private async downloadInvoices(userId: number): Promise<number> {
     try {
-      const snapshot = await getDocs(collection(db, 'users', userId.toString(), 'invoices'));
+      const snapshot = await getDocs(this.scopedQ(collection(db, 'users', userId.toString(), 'invoices')));
       
       let count = 0;
       for (const docSnap of this.sortByLocalId(snapshot.docs)) {
@@ -635,6 +710,7 @@ cleanup(userId?: number): void {
     }
 
     const ok = await this.upsertProperty(userId, data);
+    if (ok) await this.applyCloudStamp('properties', { col: 'id', val: data.localId }, data);
     if (ok && unclaimed) await this.claimDeskDoc(docSnap.ref);
     return ok;
   }
@@ -653,6 +729,7 @@ cleanup(userId?: number): void {
     }
 
     const ok = await this.upsertTenant(data);
+    if (ok) await this.applyCloudStamp('tenants', { col: 'id', val: data.localId }, data);
     if (ok && unclaimed) await this.claimDeskDoc(docSnap.ref);
     return ok;
   }
@@ -672,6 +749,8 @@ cleanup(userId?: number): void {
 
     const ok = await this.upsertInvoice(data);
     if (!ok) return false;
+    await this.applyCloudStamp('invoices', { col: 'id', val: data.localId }, data);
+    if (this.mu()) await database.db!.run('UPDATE invoices SET uid = COALESCE(NULLIF(uid, \'\'), ?), invoice_key_hash = COALESCE(NULLIF(invoice_key_hash, \'\'), ?), has_open_conflict = ? WHERE id = ?', [data.uid ?? null, data.invoiceKeyHash ?? null, data.hasOpenConflict ? 1 : 0, data.localId]);
 
     // Download payments for this invoice
     await this.downloadPayments(userId, docSnap.id, data.localId);
@@ -731,13 +810,13 @@ cleanup(userId?: number): void {
 
   private async downloadPayments(userId: number, firestoreInvoiceId: string, localInvoiceId: number): Promise<void> {
     try {
-      const snapshot = await getDocs(
+      const snapshot = await getDocs(this.scopedQ(
         collection(db, 'users', userId.toString(), 'invoices', firestoreInvoiceId, 'payments')
-      );
+      ));
       
       for (const doc of snapshot.docs) {
-        const data = doc.data();
-        if (!data?.localId) continue;
+        const data: any = doc.data();
+        if (!data?.localId && !data?.uid) continue;
         
         await this.upsertPayment(localInvoiceId, data);
       }
@@ -1031,6 +1110,25 @@ private async upsertInvoice(data: any): Promise<boolean> {
 
 private async upsertPayment(invoiceId: number, data: any): Promise<void> {
   try {
+    // Multi-user roots: a payment is identified by its uid (the device-local integer id collides between devices).
+    if (this.mu()) {
+      const uid = String(data.uid || `legacy-${data.localId}`);
+      const found = (await database.db!.query('SELECT id FROM payments WHERE uid = ?', [uid])).values?.[0];
+      const cols = [invoiceId, data.amount || 0, data.paymentDate || new Date().toISOString().split('T')[0], data.paymentMethod || data.method || 'Cash', data.notes || '',
+        uid, data.reference || '', data.source || 'manual', data.status || 'applied', data.fp || null, data.nfp || null, data.invoiceKey || null, data.reversalOf || null,
+        data.officeId || 'HO', JSON.stringify(Array.isArray(data.assignedAgentUids) ? data.assignedAgentUids : []),
+        data.createdBy ? JSON.stringify(data.createdBy) : null, data.updatedBy ? JSON.stringify(data.updatedBy) : null, data.hasOpenConflict ? 1 : 0];
+      if (!found) {
+        await database.db!.run(`
+          INSERT INTO payments (invoice_id, amount, payment_date, payment_method, notes, uid, reference, source, status, fp, nfp, invoice_key, reversal_of,
+                                office_id, assigned_agent_uids, created_by, updated_by, has_open_conflict, cloud_synced)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`, cols);
+      } else {
+        // the server may have changed the status (approval, reversal, conflict resolution) or the open-conflict flag
+        await database.db!.run('UPDATE payments SET status = ?, has_open_conflict = ?, notes = ?, cloud_synced = 1 WHERE uid = ?', [data.status || 'applied', data.hasOpenConflict ? 1 : 0, data.notes || '', uid]);
+      }
+      return;
+    }
     const existing = await database.getPaymentsByInvoice(invoiceId);
     const found = existing.find(p => p.id === data.localId);
     
@@ -1057,18 +1155,6 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
     console.error(`❌ Upsert payment ${data.localId} failed:`, error);
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
 
 
   // ==================== ORPHAN CLEANUP ====================
@@ -1221,6 +1307,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
   }
 
   private async uploadUserData(userId: number, user: User, batchManager: SafeBatchManager): Promise<void> {
+    if (!this.uploadPlan().userData) return;   // members never write the owner's account document
     const company = await database.getCompanyByUserId(userId);
     const userRef = doc(db, 'users', userId.toString());
     const existing = await getDoc(userRef);
@@ -1275,6 +1362,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
   }
 
   private async uploadProperties(userId: number, batchManager: SafeBatchManager, only?: { propertyId: number; unitIds?: number[] }): Promise<void> {
+    if (!this.uploadPlan().properties) return;
     const properties = (await this.getFilteredPropertiesForSync(userId)).filter(p => !only || p.id === only.propertyId);
     
     for (const property of properties) {
@@ -1286,6 +1374,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
         continue;
       }
       
+      const stamp = existing.exists() ? {} : await this.stampFields('properties', property.id);
       const ownerId = await this.ensureOwnerId(userId, property, existing.exists() ? existing.data() : undefined);
       // Never write a null owner field over one that already exists in the cloud.
       const { ownerId: _localOwnerId, ownerPhone, ...propertyFields } = property;
@@ -1295,6 +1384,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
         batch.set(ref, {
           ...(existing.exists() ? existing.data() : {}),
           ...propertyFields,
+          ...stamp,
           ...(ownerId ? { ownerId } : {}),
           ...(ownerPhone ? { ownerPhone } : {}),
           userId,
@@ -1318,9 +1408,11 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
         // Real time of the last change (SQLite stores UTC), so another device's newer change is never masked
         const modified = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(unit.updatedAt) ? unit.updatedAt : unit.updatedAt.replace(' ', 'T') + 'Z');
         
+        const unitStamp = existingUnit.exists() ? {} : await this.stampFields('units', unit.id);
         batchManager.addOperation((batch) => {
           batch.set(unitRef, {
             ...(existingUnit.exists() ? existingUnit.data() : {}),
+            ...unitStamp,
             id: unit.id,
             localId: unit.id,
             userId,
@@ -1343,6 +1435,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
   }
 
   private async uploadTenants(userId: number, batchManager: SafeBatchManager, only?: { propertyId: number; tenantId?: number }): Promise<void> {
+    if (!this.uploadPlan().tenants) return;
     const properties = (await this.getFilteredPropertiesForSync(userId)).filter(p => !only || p.id === only.propertyId);
     const user = await database.getUserById(userId);
     
@@ -1358,10 +1451,14 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
           continue;
         }
         
+        const tenantStamp = existing.exists() ? {} : await this.stampFields('tenants', tenant.id);
+        const tenantExtra = this.mu() ? await this.tenantExtraFields(tenant.id) : {};
         batchManager.addOperation((batch) => {
           batch.set(ref, {
             ...(existing.exists() ? existing.data() : {}),
             ...tenant,
+            ...tenantStamp,
+            ...tenantExtra,
             ...(property.ownerId ? { ownerId: property.ownerId } : {}),
             userId,
             propertyId: tenant.propertyId,
@@ -1381,6 +1478,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
    * Totals use the PMS rule: net = income lines - deduction lines. A doc is rewritten only when its content changed.
    */
   private async uploadTranscripts(userId: number, batchManager: SafeBatchManager, only?: { propertyId: number; month: string }): Promise<void> {
+    if (!this.uploadPlan().transcripts) return;
     const properties = (await this.getFilteredPropertiesForSync(userId)).filter(p => !only || p.id === only.propertyId);
 
     for (const property of properties) {
@@ -1464,6 +1562,9 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
   }
 
   private async uploadInvoices(userId: number, batchManager: SafeBatchManager, only?: { propertyId: number; invoiceId?: number }): Promise<void> {
+    const plan = this.uploadPlan();
+    if (!plan.invoices) return;
+    const mu = this.mu();
     const properties = (await this.getFilteredPropertiesForSync(userId)).filter(p => !only || p.id === only.propertyId);
     const user = await database.getUserById(userId);
     
@@ -1482,34 +1583,46 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
             continue;
           }
           
-          const statusSuffix = invoice.totalAmount <= invoice.amountPaid ? 'paid' : 'pending';
-          let pdfUrl = existing.exists() ? existing.data()?.pdfUrl : null;
-          
-          if (!pdfUrl || existing.data()?.pdfStatus !== statusSuffix) {
-            if (existing.exists() && existing.data()?.pdfUrl) {
-              await this.deleteOldPDF(existing.data()!.pdfUrl);
-            }
-            pdfUrl = await this.generateAndUploadPDF(userId, invoice, statusSuffix);
+          // Multi-user: a NEW invoice goes through the first-come gate (contract 8.2). Duplicate / conflict => do not upload it.
+          if (mu && plan.invoiceDocs && !existing.exists()) {
+            const g = await createInvoiceViaGate(userId.toString(), invoice, property);
+            if (g === 'duplicate' || g === 'conflict') continue;
           }
-          
-          batchManager.addOperation((batch) => {
-            batch.set(ref, {
-              ...(existing.exists() ? existing.data() : {}),
-              ...invoice,
-              ...(property.ownerId ? { ownerId: property.ownerId } : {}),
-              userId,
-              tenantId: invoice.tenantId,
-              propertyId: property.id,
-              localId: invoice.id,
-              pdfUrl,
-              pdfStatus: statusSuffix,
-              status: invoice.isPaid ? 'paid' : invoice.amountPaid > 0 ? 'partial' : 'unpaid',
-              lastSyncTime: serverTimestamp(),
-              lastModified: new Date().toISOString()
-            }, { merge: true });
-          }, `Invoice ${invoice.id}`, existing.exists() ? 'UPDATE' : 'CREATE');
-          
-          // Upload payments
+
+          const statusSuffix = invoice.totalAmount <= invoice.amountPaid ? 'paid' : 'pending';
+          if (plan.invoiceDocs) {
+          let pdfUrl = existing.exists() ? existing.data()?.pdfUrl : null;
+            
+            if (!pdfUrl || existing.data()?.pdfStatus !== statusSuffix) {
+              if (existing.exists() && existing.data()?.pdfUrl) {
+                await this.deleteOldPDF(existing.data()!.pdfUrl);
+              }
+              pdfUrl = await this.generateAndUploadPDF(userId, invoice, statusSuffix);
+            }
+            
+            batchManager.addOperation((batch) => {
+              batch.set(ref, {
+                ...(existing.exists() ? existing.data() : {}),
+                ...invoice,
+                ...(property.ownerId ? { ownerId: property.ownerId } : {}),
+                userId,
+                tenantId: invoice.tenantId,
+                propertyId: property.id,
+                localId: invoice.id,
+                pdfUrl,
+                pdfStatus: statusSuffix,
+                status: invoice.isPaid ? 'paid' : invoice.amountPaid > 0 ? 'partial' : 'unpaid',
+                lastSyncTime: serverTimestamp(),
+                lastModified: new Date().toISOString()
+              }, { merge: true });
+            }, `Invoice ${invoice.id}`, existing.exists() ? 'UPDATE' : 'CREATE');
+          }
+
+          // Upload payments. Multi-user roots: every NEW payment goes through the payment gate (contract 8.2), keyed by its uid.
+          if (mu) {
+            await uploadPaymentsViaGate(userId.toString(), invoice, property);
+            continue;
+          }
           const payments = await database.getPaymentsByInvoice(invoice.id);
           for (const payment of payments) {
             const paymentRef = doc(db, 'users', userId.toString(), 'invoices', invoice.id.toString(), 'payments', payment.id.toString());
@@ -1957,6 +2070,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
   }
 
   private async uploadFinance(userId: number, batchManager: SafeBatchManager, kind?: 'expense' | 'income', uid?: string): Promise<void> {
+    if (!this.uploadPlan().finance) return;
     for (const k of (kind ? [kind] : ['expense', 'income']) as Array<'expense' | 'income'>) {
       const { table, coll } = this.financeSpec(k);
       const rows = await database.db!.query(
@@ -1987,7 +2101,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
     let applied = 0;
     for (const k of ['expense', 'income'] as const) {
       const { table, coll } = this.financeSpec(k);
-      const snapshot = await getDocs(collection(db, 'users', userId.toString(), coll));
+      const snapshot = await getDocs(this.scopedQ(collection(db, 'users', userId.toString(), coll)));
       for (const d of snapshot.docs) {
         const c: any = d.data();
         const uid = String(c.uid ?? d.id);

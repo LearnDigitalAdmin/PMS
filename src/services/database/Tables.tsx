@@ -1,4 +1,6 @@
 import { database } from './Database';
+import { applyMultiUserSchema } from '../multiuser/schema';
+import type { SqlDb } from '../multiuser/schema';
 
 const AGENT_SUMMARY_TRIGGERS = [
   // Update timestamp trigger for business expenses
@@ -410,7 +412,7 @@ export class Tables {
         category TEXT NOT NULL CHECK (category IN (
           'office', 'marketing', 'maintenance', 'utilities', 
           'transport', 'professional', 'insurance', 'software', 
-          'legal', 'other'
+          'legal', 'other', 'salary', 'agent_fee'
         )),
         is_recurring INTEGER DEFAULT 0 CHECK (is_recurring IN (0, 1)),
         notes TEXT,
@@ -899,6 +901,19 @@ export class Tables {
         await database.backfillUnitsFromTenants();
       } catch (error) {
         console.warn('Unit backfill skipped:', error);
+      }
+      // Multi-user (MULTIUSER_CONTRACT): scope + actor columns, payment identity/fingerprints, member/lease/cache tables.
+      // business_expenses is rebuilt ONCE to allow the 'salary' / 'agent_fee' categories; that drops its indexes and triggers,
+      // so they are recreated here.
+      try {
+        const res = await applyMultiUserSchema(database.db as unknown as SqlDb);
+        if (res.expensesRebuilt) {
+          await database.db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_business_expenses_uid ON business_expenses(uid)');
+          await this.createIndexes();
+          await this.createAgentSummaryTriggers();
+        }
+      } catch (error) {
+        console.warn('Multi-user schema skipped:', error);
       }
       console.log('Database migrations completed successfully');
     } catch (error) {

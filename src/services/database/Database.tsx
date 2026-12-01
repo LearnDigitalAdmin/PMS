@@ -1,5 +1,10 @@
 // Database.tsx - Complete SQLite Database Implementation with Transaction Fixes
 import { type capSQLiteChanges } from '@capacitor-community/sqlite';
+import { leaseNext, currentSession, officeCodeOf } from '../multiuser/runtime';
+import { stampFor, paymentIdentity, officeInvoiceNumber, movesInvoice, APPLIED_SQL } from '../multiuser/stamp';
+import { invoiceKey as muInvoiceKey } from '../../types/multiuser';
+import { invoiceKeyHash } from '../multiuser/fingerprint';
+import { newUid } from '../multiuser/audit.logic';
 //import SQLiteConnectionManager from './Initializer';SQLiteDBConnection, t
 import { db, USER_LIMITS, type UserTier, type UserType } from './FirebaseSync';
 import { syncCoordinator } from '../sync/SyncCoordinator';
@@ -152,6 +157,8 @@ export interface Unit {
 // Updated input interfaces
 export interface PropertyInput {
   userId: number;
+  /** Multi-user: the office the property belongs to. Defaults to the creator's office (HO for owner/manager). */
+  officeId?: string;
   companyId?: number;
   name: string;
   address?: string;
@@ -272,6 +279,14 @@ export interface Payment {
   paymentMethod?: string;
   notes?: string;
   createdAt: string;
+  // Multi-user (MULTIUSER_CONTRACT 2, 8, 18). Optional: rows from before multi-user are 'applied' manual payments.
+  uid?: string;
+  status?: 'applied' | 'pending_approval' | 'held' | 'reversed';
+  source?: 'paystack' | 'manual' | 'desk' | 'import';
+  reference?: string;
+  reversalOf?: string;
+  officeId?: string;
+  hasOpenConflict?: boolean;
 }
 
 // Input interfaces for creation
@@ -556,6 +571,11 @@ private async assertUnitCapacity(propertyId: number, adding: number): Promise<vo
  * push cannot happen (offline, a failed request) it stays in the outbox and is retried until it succeeds, so nothing is lost
  * and nothing waits for a timer. Plans without cloud storage stay on the device.
  */
+/** Public handle for the multi-user ports: queue a live push after a change they made through SQL. */
+queueLiveSync(propertyId: number, only: { unitIds?: number[]; tenantId?: number; invoiceId?: number } = {}): void {
+  this.liveSync(propertyId, only);
+}
+
 private liveSync(propertyId: number, only: { unitIds?: number[]; tenantId?: number; invoiceId?: number } = {}): void {
   void (async () => {
     try {
@@ -619,6 +639,7 @@ async createUnit(unit: UnitInput): Promise<Unit> {
     status === 'occupied' ? 1 : 0
   ]);
 
+  await this.stampRow('units', id, unit.propertyId);
   const createdUnit = await this.getUnitById(id);
   if (!createdUnit) {
     throw new Error('Failed to retrieve created unit');
@@ -1210,6 +1231,7 @@ async recordInvoicePayment(invoiceId: number, payment: {
   paymentDate: string;
   paymentMethod?: string;
   notes?: string;
+  reference?: string;
 }): Promise<Payment> {
   const invoice = await this.getInvoiceById(invoiceId);
   if (!invoice) throw new Error('Invoice not found');
@@ -1225,6 +1247,8 @@ async recordInvoicePayment(invoiceId: number, payment: {
   const manualBefore = await this.sumInvoicePayments(invoiceId);
   const paystackPart = Math.max(0, invoice.amountPaid - manualBefore);
   const created = await this.createPayment({ invoiceId, ...payment });
+  // A caretaker's cash is a pending record until an approver confirms it: it must not move the invoice yet.
+  if (!movesInvoice(created.status ?? 'applied')) return created;
   // The date the tenant actually paid (may be back-dated) is what the invoice records once it is settled
   await this.applyInvoiceTotals(invoiceId, paystackPart + manualBefore + payment.amount, payment.paymentDate);
   return created;
@@ -1240,7 +1264,7 @@ async applyInvoiceCollection(invoiceId: number, paystackCollected: number, paidD
 }
 
 private async sumInvoicePayments(invoiceId: number): Promise<number> {
-  const result = await this.db!.query('SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE invoice_id = ?', [invoiceId]);
+  const result = await this.db!.query(`SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE invoice_id = ? AND ${APPLIED_SQL}`, [invoiceId]);
   return Number(result.values?.[0]?.total) || 0;
 }
 
@@ -1600,6 +1624,8 @@ public async canCreateProperty(userId: number): Promise<{ allowed: boolean; reas
 
 // 7. FIX: Enhanced canCreateTenant with real-time validation
 private async generateTenantId(): Promise<number> {
+  const leased = await leaseNext('tenant');
+  if (leased !== null) return leased;
   const query = `SELECT MAX(id) as max_id FROM tenants WHERE id >= 11111 AND id <= 1111109`;
   const result = await this.db!.query(query);
   const maxId = result.values?.[0]?.max_id || 11110;
@@ -2003,8 +2029,8 @@ async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
     throw new Error('Cannot create invoice for restricted property. Upgrade your plan to access.');
   }
 
-  const invoiceNumber = await this.generateInvoiceNumber();
   const invoiceId = await this.generateInvoiceId();
+  const invoiceNumber = (await this.officeInvoiceNumberFor(invoice.propertyId, invoiceId)) ?? await this.generateInvoiceNumber();
   
   // Calculate total amount
   const waterAmount = ((invoice.waterCurrentReading || 0) - (invoice.waterPreviousReading || 0)) * 
@@ -2044,6 +2070,8 @@ async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
     //invoice.isPaid
   ]);
 
+  await this.stampRow('invoices', invoiceId, invoice.propertyId);
+  await this.identifyInvoice(invoiceId, invoice.propertyId, invoice.tenantId, invoice.billingMonth);
   const createdInvoice = await this.getInvoiceById(result.changes!.lastId!);
   if (!createdInvoice) {
     throw new Error('Failed to retrieve created invoice');
@@ -2122,6 +2150,8 @@ async createBulkRentInvoices(options: {
 }
 
 private async generateInvoiceId(): Promise<number> {
+  const leased = await leaseNext('invoice');
+  if (leased !== null) return leased;
   // Upper bound: early Samuhia Desk invoices used Date.now() (~1.7e12) as their localId. Ignore those so they
   // can't drag the app's sequence (and every future invoice ID) into that range.
   const query = `SELECT MAX(id) as max_id FROM invoices WHERE id >= 1111111 AND id < 1000000000`;
@@ -2513,7 +2543,14 @@ async checkUserLimits(userId: number): Promise<{
       paymentDate: row.payment_date,
       paymentMethod: row.payment_method,
       notes: row.notes,
-      createdAt: row.created_at
+      createdAt: row.created_at,
+      uid: row.uid ?? undefined,
+      status: (row.status ?? 'applied') as Payment['status'],
+      source: (row.source ?? 'manual') as Payment['source'],
+      reference: row.reference ?? undefined,
+      reversalOf: row.reversal_of ?? undefined,
+      officeId: row.office_id ?? undefined,
+      hasOpenConflict: !!row.has_open_conflict
     };
   }
 
@@ -2586,6 +2623,8 @@ async checkUserLimits(userId: number): Promise<{
 
   // ==================== ENHANCED PROPERTY OPERATIONS ====================
   private async generatePropertyId(): Promise<number> {
+  const leased = await leaseNext('property');
+  if (leased !== null) return leased;
   const query = `SELECT MAX(id) as max_id FROM properties WHERE id >= 111 AND id <= 11109`;
   const result = await this.db!.query(query);
   const maxId = result.values?.[0]?.max_id || 110;
@@ -2635,7 +2674,8 @@ async checkUserLimits(userId: number): Promise<{
       ownerCheck.e164
     ]);
 
-    const createdProperty = await this.getPropertyById(result.changes!.lastId!);
+    await this.stampRow('properties', newPropertyId, undefined, property.officeId);
+  const createdProperty = await this.getPropertyById(result.changes!.lastId!);
     if (!createdProperty) {
       throw new Error('Failed to retrieve created property');
     }
@@ -2704,6 +2744,7 @@ async checkUserLimits(userId: number): Promise<{
         tenant.leaseEnd || null
       ]);
 
+      await this.stampRow('tenants', newTenantId, tenant.propertyId);
       const createdTenant = await this.getTenantById(result.changes!.lastId!);
       if (!createdTenant) {
         throw new Error('Failed to retrieve created tenant');
@@ -3264,11 +3305,17 @@ async createPayment(payment: {
   paymentDate: string;
   paymentMethod?: string;
   notes?: string;
+  reference?: string;
+  /** Client-side reversal: uid of the payment this row cancels (a negative applied row, contract 18.11). */
+  reversalOf?: string;
 }): Promise<Payment> {
   // ONLY insert the payment record - don't update the invoice
+  const ident = await this.identifyPayment(payment);
   const query = `
-    INSERT INTO payments (invoice_id, amount, payment_date, payment_method, notes)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO payments (invoice_id, amount, payment_date, payment_method, notes,
+                          uid, reference, source, status, fp, nfp, invoice_key, reversal_of,
+                          office_id, assigned_agent_uids, created_by, updated_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   
   const result = await this.db!.run(query, [
@@ -3276,7 +3323,9 @@ async createPayment(payment: {
     payment.amount,
     payment.paymentDate,
     payment.paymentMethod || '',
-    payment.notes || ''
+    payment.notes || '',
+    ident.uid, ident.reference, ident.source, ident.status, ident.fp, ident.nfp, ident.invoice_key, payment.reversalOf ?? null,
+    ident.office_id, ident.assigned_agent_uids, ident.created_by, ident.updated_by
   ]);
 
   const createdPayment = await this.db!.query(
@@ -3323,6 +3372,121 @@ async createPayment(payment: {
       paymentMethod: 'Reversal', notes: 'Manual payments reversed'
     });
     await this.applyInvoiceTotals(id, paystackPart);
+  }
+
+  /**
+   * Reverse ONE applied manual payment with an offsetting negative row linked to it (MULTIUSER_CONTRACT 18.17). Kept for the audit
+   * trail and syncs through the same gate as any payment. Paystack money cannot be undone here.
+   */
+  async reversePaymentByUid(uid: string, note: string): Promise<void> {
+    const r = await this.db!.query('SELECT * FROM payments WHERE uid = ?', [uid]);
+    const row = r.values?.[0];
+    if (!row) throw new Error('Payment not found');
+    if ((row.status ?? 'applied') !== 'applied' || !(Number(row.amount) > 0) || row.payment_method === 'Reversal') throw new Error('Only an applied payment can be reversed.');
+    const invoice = await this.getInvoiceById(Number(row.invoice_id));
+    if (!invoice) throw new Error('Invoice not found');
+    const manualBefore = await this.sumInvoicePayments(invoice.id);
+    const paystackPart = Math.max(0, invoice.amountPaid - manualBefore);
+    await this.createPayment({
+      invoiceId: invoice.id, amount: -Number(row.amount),
+      paymentDate: new Date().toISOString().split('T')[0],
+      paymentMethod: 'Reversal', notes: note, reversalOf: uid,
+    });
+    await this.applyInvoiceTotals(invoice.id, paystackPart + (await this.sumInvoicePayments(invoice.id)));
+  }
+
+  /**
+   * The money gate refused this local payment (duplicate => 'delete', conflict => 'held'). Take it out of the invoice totals and
+   * record the outcome. Idempotent.
+   */
+  async settleGatedPayment(uid: string, outcome: 'delete' | 'held'): Promise<void> {
+    const r = await this.db!.query('SELECT * FROM payments WHERE uid = ?', [uid]);
+    const row = r.values?.[0];
+    if (!row) return;
+    const invoiceId = Number(row.invoice_id);
+    const invoice = await this.getInvoiceById(invoiceId);
+    const wasApplied = (row.status ?? 'applied') === 'applied';
+    const manualBefore = await this.sumInvoicePayments(invoiceId);
+    const paystackPart = invoice ? Math.max(0, invoice.amountPaid - manualBefore) : 0;
+    if (outcome === 'delete') await this.db!.run('DELETE FROM payments WHERE uid = ?', [uid]);
+    else await this.db!.run(`UPDATE payments SET status = 'held', has_open_conflict = 1, cloud_synced = 1 WHERE uid = ?`, [uid]);
+    if (invoice && wasApplied) await this.applyInvoiceTotals(invoiceId, paystackPart + (await this.sumInvoicePayments(invoiceId)));
+  }
+
+  /** Approve a caretaker's pending payment: it becomes applied and now moves the invoice. */
+  async approvePendingPayment(uid: string): Promise<{ invoiceId: number }> {
+    const r = await this.db!.query('SELECT * FROM payments WHERE uid = ?', [uid]);
+    const row = r.values?.[0];
+    if (!row) throw new Error('Payment not found');
+    if (row.status !== 'pending_approval') throw new Error('This payment is not waiting for approval.');
+    const invoiceId = Number(row.invoice_id);
+    const invoice = await this.getInvoiceById(invoiceId);
+    if (!invoice) throw new Error('Invoice not found');
+    const manualBefore = await this.sumInvoicePayments(invoiceId);
+    const paystackPart = Math.max(0, invoice.amountPaid - manualBefore);
+    await this.db!.run(`UPDATE payments SET status = 'applied' WHERE uid = ?`, [uid]);
+    await this.applyInvoiceTotals(invoiceId, paystackPart + (await this.sumInvoicePayments(invoiceId)), String(row.payment_date));
+    return { invoiceId };
+  }
+
+  // ==================== MULTI-USER HELPERS (MULTIUSER_CONTRACT) ====================
+
+  /** Stamp office / assignees / actor on a row just inserted. No-op on accounts that are not multi-user (rows keep DB defaults). */
+  private async stampRow(table: 'properties' | 'units' | 'tenants' | 'invoices', id: number, propertyId?: number, officeId?: string): Promise<void> {
+    const s = currentSession();
+    if (!s || !s.multiUser) return;
+    let inherit: { officeId?: string | null; assignedAgentUids?: string[] } | undefined = officeId ? { officeId } : undefined;
+    if (propertyId !== undefined) {
+      const r = await this.db!.query('SELECT office_id, assigned_agent_uids FROM properties WHERE id = ?', [propertyId]);
+      const row = r.values?.[0];
+      if (row) {
+        let uids: string[] = [];
+        try { uids = JSON.parse(String(row.assigned_agent_uids || '[]')); } catch { uids = []; }
+        inherit = { officeId: row.office_id, assignedAgentUids: uids };
+      }
+    }
+    const st = stampFor(s, inherit);
+    if (!st) return;
+    await this.db!.run(`UPDATE ${table} SET office_id = ?, assigned_agent_uids = ?, created_by = ?, updated_by = ? WHERE id = ?`,
+      [st.office_id, st.assigned_agent_uids, st.created_by, st.updated_by, id]);
+  }
+
+  /** Cross-device identity of a new invoice: uid + the hash of its (property, tenant, month) key (the invoice gate document id). */
+  private async identifyInvoice(invoiceId: number, propertyId: number, tenantId: number, billingMonth: string): Promise<void> {
+    await this.db!.run('UPDATE invoices SET uid = ?, invoice_key_hash = ? WHERE id = ?',
+      [newUid().replace(/-/g, ''), invoiceKeyHash(muInvoiceKey(propertyId, tenantId, billingMonth)), invoiceId]);
+  }
+
+  private async officeInvoiceNumberFor(propertyId: number, invoiceId: number): Promise<string | null> {
+    const s = currentSession();
+    if (!s || !s.multiUser) return null;
+    const r = await this.db!.query('SELECT office_id FROM properties WHERE id = ?', [propertyId]);
+    const office = String(r.values?.[0]?.office_id || s.officeId || 'HO');
+    return officeInvoiceNumber(officeCodeOf(office), invoiceId);
+  }
+
+  /** uid, fingerprints, provenance, status and the scope stamp of a new payment (always computed, single-user accounts too). */
+  private async identifyPayment(p: { invoiceId: number; amount: number; paymentDate: string; paymentMethod?: string; reference?: string }) {
+    const r = await this.db!.query(
+      `SELECT i.property_id, i.tenant_id, i.billing_month, pr.user_id, pr.office_id AS p_office, pr.assigned_agent_uids AS p_assigned
+         FROM invoices i JOIN properties pr ON pr.id = i.property_id WHERE i.id = ?`, [p.invoiceId]);
+    const row = r.values?.[0];
+    if (!row) throw new Error('Invoice not found');
+    const s = currentSession();
+    const ident = paymentIdentity(s, {
+      rootId: String(s?.rootId ?? row.user_id), propertyId: Number(row.property_id), tenantId: Number(row.tenant_id), billingMonth: String(row.billing_month),
+      amount: p.amount, paymentDate: p.paymentDate, method: p.paymentMethod || '', reference: p.reference,
+    });
+    let uids: string[] = [];
+    try { uids = JSON.parse(String(row.p_assigned || '[]')); } catch { uids = []; }
+    const st = stampFor(s, { officeId: row.p_office, assignedAgentUids: uids });
+    return {
+      ...ident,
+      office_id: st?.office_id ?? 'HO',
+      assigned_agent_uids: st?.assigned_agent_uids ?? '[]',
+      created_by: st?.created_by ?? null,
+      updated_by: st?.updated_by ?? null,
+    };
   }
 
   async getPaymentsByInvoice(invoiceId: number): Promise<Payment[]> {
