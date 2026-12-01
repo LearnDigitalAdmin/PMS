@@ -53,7 +53,7 @@ class SafeBatchManager {
   private batches: any[] = [];
   private currentBatch: any;
   private operationCount = 0;
-  private operations: { type: string; id: string; action: string }[] = [];
+  private operations: { type: string; id: string; action: string; run: (batch: any) => void }[] = [];
   private readonly MAX_BATCH_SIZE = 400;
 
   constructor() {
@@ -73,7 +73,7 @@ class SafeBatchManager {
     
     operation(this.currentBatch);
     this.operationCount++;
-    this.operations.push({ type, id: description.split(' ')[1] || 'unknown', action: description });
+    this.operations.push({ type, id: description.split(' ')[1] || 'unknown', action: description, run: operation });
   }
 
   async commitAll(): Promise<void> {
@@ -92,7 +92,24 @@ class SafeBatchManager {
         console.log(`✅ Batch ${i + 1}/${this.batches.length} committed`);
       } catch (error) {
         console.error(`❌ Batch ${i + 1} failed:`, error);
+        if ((error as { code?: string }).code === 'permission-denied') await this.replaySingly(this.batches[i].operations);
         throw error;
+      }
+    }
+  }
+
+  /**
+   * A batch is all-or-nothing and the error does not say which write the rules refused. Send each write on its own:
+   * the allowed ones reach the cloud, the refused ones are named in the console.
+   */
+  private async replaySingly(operations: { type: string; action: string; run: (batch: any) => void }[]): Promise<void> {
+    for (const op of operations) {
+      const single = writeBatch(db);
+      op.run(single);
+      try {
+        await single.commit();
+      } catch (error) {
+        console.error(`🔒 Refused: ${op.type} ${op.action}`, error);
       }
     }
   }
@@ -1310,28 +1327,25 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
     if (!this.uploadPlan().userData) return;   // members never write the owner's account document
     const company = await database.getCompanyByUserId(userId);
     const userRef = doc(db, 'users', userId.toString());
-    const existing = await getDoc(userRef);
+    //const existing = await getDoc(userRef);
     
-    // The password hash is a device-local secret used for offline sign-in. It is
-    // never uploaded, and any hash an older version left in the cloud document is
-    // removed here (deleteField) the next time this user syncs.
-    const { passwordHash: _localHash, password: _localPassword, ...userForCloud } = user as User & { password?: string };
-    const { passwordHash: _cloudHash, password: _cloudPassword, ...existingForCloud } = (existing.exists() ? existing.data() : {}) as Record<string, unknown>;
-    void _localHash; void _localPassword; void _cloudHash; void _cloudPassword;
-    
+    // Never uploaded: the password hash (device-local, used for offline sign-in; a legacy cloud copy is removed with
+    // deleteField) and the plan fields (tier, type, isPremium, storage), which the server owns. The local copies can be
+    // stale, and the rules refuse a client that changes them. merge: true keeps every cloud field not listed here.
+    const {
+      passwordHash: _hash, password: _password, tier: _tier, type: _type, isPremium: _premium, storage: _storage,
+      ...profile
+    } = user as User & { password?: string };
+    void _hash; void _password; void _tier; void _type; void _premium; void _storage;
+    const profileForCloud = Object.fromEntries(Object.entries(profile).filter(([, v]) => v !== undefined));
+
     batchManager.addOperation((batch) => {
       batch.set(userRef, {
-        ...existingForCloud,
-        ...userForCloud,
+        ...profileForCloud,
         passwordHash: deleteField(),
         lastSyncTime: serverTimestamp(),
         localId: user.id,
-        company: company ? {
-          ...(existing.exists() ? existing.data()?.company : {}),
-          ...company,
-          localId: company.id,
-          lastSyncTime: serverTimestamp()
-        } : null
+        ...(company ? { company: { ...company, localId: company.id, lastSyncTime: serverTimestamp() } } : {})
       }, { merge: true });
     }, `User ${user.id}`, 'UPDATE');
   }
@@ -1343,11 +1357,11 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
    */
   private async ensureOwnerId(userId: number, property: Property, remote?: Record<string, unknown>): Promise<string | null> {
     const valid = (v: unknown): v is string => typeof v === 'string' && /^PYP-\d{4,}$/.test(v);
-    if (valid(property.ownerId)) return property.ownerId;
     if (valid(remote?.ownerId)) {
-      await database.setPropertyOwnerId(property.id, remote.ownerId);
+      if (remote.ownerId !== property.ownerId) await database.setPropertyOwnerId(property.id, remote.ownerId);
       return remote.ownerId;
     }
+    if (valid(property.ownerId)) return property.ownerId;
     try {
       const allocate = httpsCallable<{ userId: string; propertyId: number }, { ownerId: string }>(functions, 'allocatePropertyOwnerId');
       const res = await allocate({ userId: String(userId), propertyId: property.id });
