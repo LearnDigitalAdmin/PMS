@@ -5,6 +5,7 @@ import { stampFor, paymentIdentity, officeInvoiceNumber, movesInvoice, APPLIED_S
 import { invoiceKey as muInvoiceKey } from '../../types/multiuser';
 import { invoiceKeyHash } from '../multiuser/fingerprint';
 import { newUid } from '../multiuser/audit.logic';
+import { writeAudit } from '../multiuser/audit';
 //import SQLiteConnectionManager from './Initializer';SQLiteDBConnection, t
 import { db, USER_LIMITS, type UserTier, type UserType } from './FirebaseSync';
 import { syncCoordinator } from '../sync/SyncCoordinator';
@@ -48,6 +49,8 @@ export interface User {
 export interface Property {
   id: number;
   userId: number;
+  /** Multi-user: the office this property belongs to (undefined = head office). */
+  officeId?: string;
   companyId?: number;
   name: string;
   address?: string;
@@ -3057,6 +3060,7 @@ async refreshCurrentUser(id: number): Promise<User | null> {
     return {
       id: row.id,
       userId: row.user_id,
+      officeId: row.office_id ?? undefined,
       companyId: row.company_id,
       name: row.name,
       address: row.address,
@@ -3508,3 +3512,40 @@ async createPayment(payment: {
 
 // ==================== SINGLETON INSTANCE ====================
 export const database = new DatabaseManager();
+
+// ==================== AUDIT OF EDITS MADE THROUGH THE OLD SCREENS ====================
+// Properties, tenants and invoices are changed by many screens; wrapping the writers keeps one audit rule for all of them.
+// Best effort: auditing never blocks or fails the edit. Personal fields are never copied into the log.
+(function auditRecordEdits() {
+  const proto = DatabaseManager.prototype as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+  const readers = { property: 'getPropertyById', tenant: 'getTenantById', invoice: 'getInvoiceById' } as const;
+  const PRIVATE = /(id_?number|national|phone|email|password|kin|passport|token|secret)/i;
+  const nameOf = (r: any) => String(r?.name ?? r?.invoiceNumber ?? r?.id ?? '');
+  const pick = (r: any, keys: string[]) => Object.fromEntries(keys.filter((k) => !PRIVATE.test(k)).map((k) => [k, r?.[k]]));
+  const changedKeys = (a: any, b: any) => Object.keys({ ...a, ...b }).filter((k) => JSON.stringify(a?.[k]) !== JSON.stringify(b?.[k]) && k !== 'updatedAt');
+  const wrap = (method: string, kind: keyof typeof readers, verb: string) => {
+    const orig = proto[method];
+    if (typeof orig !== 'function') return;
+    proto[method] = async function (this: any, ...args: unknown[]) {
+      const id = verb === 'create' ? undefined : args[0];
+      let before: any = null;
+      if (id !== undefined) { try { before = await this[readers[kind]](id); } catch { /* audit only */ } }
+      const result: any = await orig.apply(this, args);
+      void (async () => {
+        try {
+          const after: any = verb === 'create' ? result : verb === 'delete' ? null : await this[readers[kind]](id);
+          const rec = after ?? before;
+          const keys = verb === 'update' ? changedKeys(before, after) : Object.keys(rec ?? {});
+          if (verb === 'update' && keys.length === 0) return;
+          const text = verb === 'update' ? `Edited ${kind} ${nameOf(rec)} (${keys.filter((k) => !PRIVATE.test(k)).join(', ')})` : `${verb === 'unpaid' ? 'Marked unpaid' : verb[0].toUpperCase() + verb.slice(1) + 'd'} ${kind} ${nameOf(rec)}`;
+          await writeAudit(`${kind}.${verb}`, { kind, id: String(verb === 'create' ? result?.id : id) }, text,
+            { officeId: rec?.officeId, before: verb === 'update' ? pick(before, keys) : undefined, after: verb === 'update' ? pick(after, keys) : undefined });
+        } catch { /* audit only */ }
+      })();
+      return result;
+    };
+  };
+  wrap('createProperty', 'property', 'create'); wrap('updateProperty', 'property', 'update'); wrap('deleteProperty', 'property', 'delete');
+  wrap('createTenant', 'tenant', 'create'); wrap('updateTenant', 'tenant', 'update'); wrap('deleteTenant', 'tenant', 'delete');
+  wrap('createInvoice', 'invoice', 'create'); wrap('updateInvoice', 'invoice', 'update'); wrap('deleteInvoice', 'invoice', 'delete'); wrap('markInvoiceUnpaid', 'invoice', 'unpaid');
+})();

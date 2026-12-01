@@ -289,6 +289,16 @@ export interface AgentKPIs {
 export interface SummaryFilters {
   month: string;
   propertyId?: number;
+  /** Narrow to one office ('HO' = head office). Plan, SMS and unlinked items stay out; see generateOfficeProfitLoss. */
+  officeId?: string;
+}
+
+export interface OfficeProfitLoss {
+  month: string;
+  rows: Array<{ officeId: string; officeName: string; pl: ProfitLossStatement }>;
+  consolidated: ProfitLossStatement;
+  /** Business-wide items no office owns: plan, SMS, expenses and income not linked to a property. consolidated = offices + unallocated. */
+  unallocated: { revenue: number; collectionCosts: number; operatingExpenses: number; netIncome: number };
 }
 
 // ==================== AGENT SUMMARIES SERVICE ====================
@@ -437,11 +447,12 @@ export class SummariesService {
   // ==================== AGENT BUSINESS SUMMARY ====================
 
   private async propertiesFor(userId: number, filters: SummaryFilters): Promise<Property[]> {
+    const inOffice = (p: Property) => !filters.officeId || (p.officeId ?? 'HO') === filters.officeId;
     if (filters.propertyId) {
       const property = await database.getPropertyById(filters.propertyId);
-      return property && property.userId === userId && !property.isRestricted ? [property] : [];
+      return property && property.userId === userId && !property.isRestricted && inOffice(property) ? [property] : [];
     }
-    return (await database.getProperties(userId)).filter((p) => !p.isRestricted);
+    return (await database.getProperties(userId)).filter((p) => !p.isRestricted && inOffice(p));
   }
 
   async generateAgentSummary(userId: number, filters: SummaryFilters): Promise<AgentBusinessSummary> {
@@ -455,10 +466,12 @@ export class SummariesService {
 
     const commissionBreakdown = await this.generateCommissionBreakdown(properties, views);
 
-    const businessExpenses = await this.getBusinessExpenses(userId, { month: filters.month, propertyId: filters.propertyId });
-    const externalIncomes = await this.getExternalIncomes(userId, { month: filters.month, propertyId: filters.propertyId });
-    // The plan and SMS are costs of the whole business: they are left out when the report is narrowed to one property.
-    const platformCosts: PlatformCostMonth = filters.propertyId
+    const officeProps = filters.officeId ? new Set(properties.map((p) => p.id)) : null;
+    const inScope = (x: { propertyId?: number }) => !officeProps || (x.propertyId != null && officeProps.has(x.propertyId));
+    const businessExpenses = (await this.getBusinessExpenses(userId, { month: filters.month, propertyId: filters.propertyId })).filter(inScope);
+    const externalIncomes = (await this.getExternalIncomes(userId, { month: filters.month, propertyId: filters.propertyId })).filter(inScope);
+    // The plan and SMS are costs of the whole business: they are left out when the report is narrowed to one property or office.
+    const platformCosts: PlatformCostMonth = filters.propertyId || filters.officeId
       ? { subscription: 0, sms: 0, total: 0, items: [] }
       : await accountingService.getPlatformCostForMonth(userId, filters.month);
 
@@ -513,7 +526,9 @@ export class SummariesService {
 
   async generateProfitLossStatement(userId: number, filters: SummaryFilters): Promise<ProfitLossStatement> {
     const summary = await this.generateAgentSummary(userId, filters);
-    const expenses = await this.getBusinessExpenses(userId, { month: filters.month, propertyId: filters.propertyId });
+    const officeProps = filters.officeId ? new Set((await this.propertiesFor(userId, filters)).map((p) => p.id)) : null;
+    const expenses = (await this.getBusinessExpenses(userId, { month: filters.month, propertyId: filters.propertyId }))
+      .filter((e) => !officeProps || (e.propertyId != null && officeProps.has(e.propertyId)));
     const by = expenses.reduce((acc, e) => { acc[e.category] = (acc[e.category] || 0) + e.amount; return acc; }, {} as Record<string, number>);
 
     const revenue = {
@@ -534,6 +549,23 @@ export class SummariesService {
       grossProfit, netIncome: summary.netIncome,
       grossMargin: t > 0 ? (grossProfit / t) * 100 : 0, netMargin: t > 0 ? (summary.netIncome / t) * 100 : 0,
       operatingExpenseRatio: t > 0 ? (operatingExpenses.totalOperatingExpenses / t) * 100 : 0,
+    };
+  }
+
+  /** One P&L per office plus the business-wide remainder, so the offices and the remainder add up to the consolidated statement. */
+  async generateOfficeProfitLoss(userId: number, month: string, offices: Array<{ id: string; name: string }>): Promise<OfficeProfitLoss> {
+    const consolidated = await this.generateProfitLossStatement(userId, { month });
+    const rows: OfficeProfitLoss['rows'] = [];
+    for (const o of offices) rows.push({ officeId: o.id, officeName: o.name, pl: await this.generateProfitLossStatement(userId, { month, officeId: o.id }) });
+    const rest = (total: number, f: (p: ProfitLossStatement) => number) => r2(total - rows.reduce((s, r) => s + f(r.pl), 0));
+    return {
+      month, rows, consolidated,
+      unallocated: {
+        revenue: rest(consolidated.revenue.totalRevenue, (p) => p.revenue.totalRevenue),
+        collectionCosts: rest(consolidated.costOfRevenue.collectionCosts, (p) => p.costOfRevenue.collectionCosts),
+        operatingExpenses: rest(consolidated.operatingExpenses.totalOperatingExpenses, (p) => p.operatingExpenses.totalOperatingExpenses),
+        netIncome: rest(consolidated.netIncome, (p) => p.netIncome),
+      },
     };
   }
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSession } from '../shared/ports';
 import { formatKES } from '../../utils/FormatUtils';
 import {
   X,
@@ -29,6 +30,7 @@ import {
   type BusinessExpense, 
   type ExternalIncomeInput,
   type ProfitLossStatement,
+  type OfficeProfitLoss,
 //   type BalanceSheet,
   type AgentKPIs
 } from '../../services/database/SummariesService';
@@ -305,6 +307,11 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
     return `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}`;
   });
   const [selectedProperty, setSelectedProperty] = useState<number | undefined>(undefined);
+  const [selectedOffice, setSelectedOffice] = useState<string | undefined>(undefined);
+  const [officePL, setOfficePL] = useState<OfficeProfitLoss | null>(null);
+  const { offices: sessionOffices } = useSession();
+  const officeList = [{ id: 'HO', name: 'Head Office' }, ...(sessionOffices ?? []).filter((o) => o.status !== 'closed').map((o) => ({ id: o.id, name: o.name }))];
+  const hasOffices = (sessionOffices ?? []).length > 0;
   
   // Expense modal
   const [showExpenseModal, setShowExpenseModal] = useState(false);
@@ -316,12 +323,12 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
     if (isOpen) {
       loadAllData();
     }
-  }, [isOpen, selectedMonth, selectedProperty]);
+  }, [isOpen, selectedMonth, selectedProperty, selectedOffice]);
 
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const filters = { month: selectedMonth, propertyId: selectedProperty };
+      const filters = { month: selectedMonth, propertyId: selectedProperty, officeId: selectedOffice };
       
       const [summaryData, plData, _balanceData, kpiData, expensesData] = await Promise.all([
         summariesService.generateAgentSummary(userId, filters),
@@ -334,6 +341,7 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
         })
       ]);
 
+      setOfficePL(hasOffices ? await summariesService.generateOfficeProfitLoss(userId, selectedMonth, officeList) : null);
       setSummary(summaryData);
       setPLStatement(plData);
       //setBalanceSheet(balanceData);
@@ -464,6 +472,20 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
                 />
               </div>
             </div>
+
+            {hasOffices && (
+              <div>
+                <label className="block text-xs font-medium text-ink-soft mb-1">Office Filter</label>
+                <select
+                  value={selectedOffice || ''}
+                  onChange={(e) => { setSelectedOffice(e.target.value || undefined); setSelectedProperty(undefined); }}
+                  className="w-full px-3 py-2 text-sm border border-line-strong rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-surface"
+                >
+                  <option value="">All Offices</option>
+                  {officeList.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-ink-soft mb-1">Property Filter</label>
@@ -827,6 +849,49 @@ const SummariesModal: React.FC<SummariesModalProps> = ({
 
               {activeTab === 'pl' && plStatement && (
                 <div className="space-y-6">
+                  {officePL && (
+                    <div className="bg-surface rounded-xl border border-line shadow-sm">
+                      <div className="p-6 border-b border-line">
+                        <h3 className="text-xl font-bold text-ink">P&L by Office</h3>
+                        <p className="text-sm text-ink-muted mt-1">{getMonthName(selectedMonth)}. Plan, SMS and costs not linked to a property are shown as business-wide.</p>
+                      </div>
+                      <div className="p-6 overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead>
+                            <tr className="text-left text-ink-muted border-b border-line">
+                              <th className="py-2 pr-4">Office</th><th className="py-2 pr-4 text-right">Revenue</th><th className="py-2 pr-4 text-right">Collection costs</th>
+                              <th className="py-2 pr-4 text-right">Expenses</th><th className="py-2 text-right">Net income</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {officePL.rows.map((r) => (
+                              <tr key={r.officeId} className="border-b border-line">
+                                <td className="py-2 pr-4 text-ink">{r.officeName}</td>
+                                <td className="py-2 pr-4 text-right">{formatCurrency(r.pl.revenue.totalRevenue)}</td>
+                                <td className="py-2 pr-4 text-right">{formatCurrency(r.pl.costOfRevenue.collectionCosts)}</td>
+                                <td className="py-2 pr-4 text-right">{formatCurrency(r.pl.operatingExpenses.totalOperatingExpenses)}</td>
+                                <td className="py-2 text-right font-medium">{formatCurrency(r.pl.netIncome)}</td>
+                              </tr>
+                            ))}
+                            <tr className="border-b border-line">
+                              <td className="py-2 pr-4 text-ink-soft">Business-wide (plan, SMS, unlinked)</td>
+                              <td className="py-2 pr-4 text-right">{formatCurrency(officePL.unallocated.revenue)}</td>
+                              <td className="py-2 pr-4 text-right">{formatCurrency(officePL.unallocated.collectionCosts)}</td>
+                              <td className="py-2 pr-4 text-right">{formatCurrency(officePL.unallocated.operatingExpenses)}</td>
+                              <td className="py-2 text-right font-medium">{formatCurrency(officePL.unallocated.netIncome)}</td>
+                            </tr>
+                            <tr className="font-bold text-ink">
+                              <td className="py-2 pr-4">Total</td>
+                              <td className="py-2 pr-4 text-right">{formatCurrency(officePL.consolidated.revenue.totalRevenue)}</td>
+                              <td className="py-2 pr-4 text-right">{formatCurrency(officePL.consolidated.costOfRevenue.collectionCosts)}</td>
+                              <td className="py-2 pr-4 text-right">{formatCurrency(officePL.consolidated.operatingExpenses.totalOperatingExpenses)}</td>
+                              <td className="py-2 text-right">{formatCurrency(officePL.consolidated.netIncome)}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                   <div className="bg-surface rounded-xl border border-line shadow-sm">
                     <div className="p-6 border-b border-line">
                       <h3 className="text-xl font-bold text-ink flex items-center">

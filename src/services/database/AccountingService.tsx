@@ -13,7 +13,13 @@ import {
   type PropertyMonthResult,
 } from '../accounting/rentAccounting';
 import { systemPaymentFromTransaction } from '../accounting/systemPayment';
-import { platformCostForMonth, type PlatformCharge, type PlatformCostMonth } from '../accounting/platformCosts';
+import { doc, getDoc } from 'firebase/firestore';
+import { db as fireDb } from './FirebaseSync';
+import { platformCostForMonth, withPlanFallback, addMonths, monthOf, type PlanFallback, type PlatformCharge, type PlatformCostMonth } from '../accounting/platformCosts';
+
+const PLAN_DOC_ID: Record<string, string> = { solo: 'solo', business: 'business', pro: 'pro', professional: 'pro', enterprise: 'enterprise' };
+const PLAN_LABEL: Record<string, string> = { solo: 'Solo', business: 'Business', pro: 'Pro', enterprise: 'Enterprise' };
+const fallbackCache = new Map<number, { at: number; value: PlanFallback | null }>();
 
 export interface PropertyMonthOptions {
   /** Overrides the transcript's / property's setting. Used by the live toggle on the economics tab. */
@@ -221,8 +227,35 @@ class AccountingService {
     }));
   }
 
+  /** The user's current paid plan priced from Firestore plans/{plan}_monthly (same source as the Plans page). Null offline, on free/trial. */
+  private async planFallback(userId: number, charges: PlatformCharge[]): Promise<PlanFallback | null> {
+    const hit = fallbackCache.get(userId);
+    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.value;
+    let value: PlanFallback | null = null;
+    try {
+      const snap = await getDoc(doc(fireDb, 'users', String(userId)));
+      const u: any = snap.exists() ? snap.data() : null;
+      const plan = u ? PLAN_DOC_ID[String(u.tier)] : undefined;
+      if (u && plan && !u.isTrial) {
+        const expiry: Date | null = u.subscriptionExpiry?.toDate?.() ?? null;
+        const now = new Date().toISOString();
+        const endMonth = monthOf(expiry && expiry.toISOString() < now ? expiry.toISOString() : now);
+        const subs = charges.filter((c) => c.kind === 'subscription').map((c) => monthOf(c.paidAt)).sort();
+        const startMonth = subs[0] ?? (expiry ? addMonths(monthOf(expiry.toISOString()), -1) : monthOf(now));
+        const monthly = await getDoc(doc(fireDb, 'plans', `${plan}_monthly`));
+        let price = Number(monthly.exists() ? monthly.data().price : 0);
+        if (!(price > 0)) { const annual = await getDoc(doc(fireDb, 'plans', `${plan}_annual`)); price = annual.exists() ? Number(annual.data().price) / 12 : 0; }
+        if (price > 0) value = { planName: String(u.planName || PLAN_LABEL[plan]), monthlyPrice: price, startMonth, endMonth };
+      }
+      fallbackCache.set(userId, { at: Date.now(), value });
+    } catch (e) { console.warn('[Accounting] plan price unavailable', e); }
+    return value;
+  }
+
   async getPlatformCostForMonth(userId: number, month: string): Promise<PlatformCostMonth> {
-    return platformCostForMonth(await this.getPlatformCharges(userId), month);
+    const charges = await this.getPlatformCharges(userId);
+    const cost = platformCostForMonth(charges, month);
+    return cost.subscription > 0 ? cost : withPlanFallback(cost, month, await this.planFallback(userId, charges));
   }
 }
 

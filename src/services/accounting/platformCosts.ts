@@ -43,3 +43,15 @@ export function platformCostForMonth(charges: PlatformCharge[], month: string): 
   }
   return { subscription: subscription / 100, sms: sms / 100, total: (subscription + sms) / 100, items };
 }
+
+/** The plan price from the plans collection (Firestore), used for months where no plan payment row exists. */
+export interface PlanFallback { planName: string; monthlyPrice: number; startMonth: string; endMonth: string }
+
+export function addMonths(month: string, n: number): string { const i = index(month) + n; return `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`; }
+
+/** Months that have no recorded plan payment but fall inside the active paid plan get the plan's monthly price. Recorded payments always win. */
+export function withPlanFallback(cost: PlatformCostMonth, month: string, fb: PlanFallback | null): PlatformCostMonth {
+  if (!fb || !(fb.monthlyPrice > 0) || cost.subscription > 0 || month < fb.startMonth || month > fb.endMonth) return cost;
+  const amount = Math.round(fb.monthlyPrice * 100) / 100;
+  return { ...cost, subscription: amount, total: Math.round((amount + cost.sms) * 100) / 100, items: [{ reference: `plan:${month}`, kind: 'subscription', label: `${fb.planName} plan (monthly)`, amount }, ...cost.items] };
+}
