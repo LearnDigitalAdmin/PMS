@@ -7,11 +7,10 @@ import type { IdKind, LeaseBlock } from './idLease.logic.ts';
 import { MU_ERRORS } from '../../types/multiuser.ts';
 
 /** The legacy app ranges (Database.tsx generators). A leased id past the cap is never used: same limit errors as today. */
-export const ID_CAPS: Record<IdKind, number> = { property: 11109, unit: Number.MAX_SAFE_INTEGER, tenant: 1111109, invoice: 999_999_999 };
+export const ID_CAPS: Record<IdKind, number> = { property: 11109, unit: Number.MAX_SAFE_INTEGER, invoice: 999_999_999 };
 const LIMIT_MESSAGE: Record<IdKind, string> = {
   property: 'Maximum properties limit reached (11,000). Cannot create more properties.',
   unit: 'Maximum units limit reached.',
-  tenant: 'Maximum tenants limit reached (1.1M). Cannot create more tenants.',
   invoice: 'Maximum invoices limit reached.',
 };
 
@@ -49,61 +48,22 @@ export class IdLeaser {
   }
 
   private async take(kind: IdKind): Promise<number | null> {
-  const tag = `[IdLease:${kind}#${Math.random().toString(36).slice(2, 6)}]`;
-  const snap = (blocks: any[]) => JSON.stringify(blocks, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
-
-  const multiUser = await this.deps.isMultiUser();
-  console.log(`${tag} start`, { multiUser, online: this.deps.isOnline(), renewing: [...this.renewing] });
-  if (!multiUser) return null;
-
-  let blocks = await this.load();
-  console.log(`${tag} loaded blocks (before)`, snap(blocks));
-
-  let taken = this.takeCapped(blocks, kind);
-  console.log(`${tag} takeCapped #1`, taken ? { id: taken.id, block: taken.block } : null);
-
-  if (!taken) {
-    if (!this.deps.isOnline()) {
-      console.warn(`${tag} exhausted locally and offline`);
-      throw new IdLeaseError(MU_ERRORS.idLeaseExhausted, 'Connect once to keep adding.');
-    }
-
-    console.warn(`${tag} local blocks exhausted, calling renew()`);
-    try {
-      await this.renew(kind);
-      console.log(`${tag} renew() finished OK`);
-    } catch (e) {
-      console.error(`${tag} renew() THREW`, e);
-      throw e;
-    }
-
-    blocks = await this.load();
-    console.log(`${tag} loaded blocks (after renew)`, snap(blocks));
-
-    taken = this.takeCapped(blocks, kind);
-    console.log(`${tag} takeCapped #2`, taken ? { id: taken.id, block: taken.block } : null);
-
+    if (!(await this.deps.isMultiUser())) return null;
+    let blocks = await this.load();
+    let taken = this.takeCapped(blocks, kind);
     if (!taken) {
-      console.error(`${tag} LIMIT THROWN after renew`, {
-        kind,
-        message: LIMIT_MESSAGE[kind],
-        blocksAfterRenew: snap(blocks),
-        blockCount: blocks.length,
-      });
-      throw new IdLeaseError('limit', LIMIT_MESSAGE[kind]);
+      if (!this.deps.isOnline()) throw new IdLeaseError(MU_ERRORS.idLeaseExhausted, 'Connect once to keep adding.');
+      await this.renew(kind);
+      blocks = await this.load();
+      taken = this.takeCapped(blocks, kind);
+      if (!taken) throw new IdLeaseError('limit', LIMIT_MESSAGE[kind]);
     }
+    await this.deps.db.run('UPDATE id_leases SET next_id = ? WHERE kind = ? AND from_id = ?', [taken.block.next, kind, taken.block.from]);
+    if (needsRenewal(taken.blocks, kind) && this.deps.isOnline() && !this.renewing.has(kind)) {
+      void this.renew(kind).catch(() => undefined);
+    }
+    return taken.id;
   }
-
-  console.log(`${tag} UPDATE id_leases`, { kind, from: taken.block.from, newNext: taken.block.next, issuedId: taken.id });
-  await this.deps.db.run('UPDATE id_leases SET next_id = ? WHERE kind = ? AND from_id = ?', [taken.block.next, kind, taken.block.from]);
-
-  const needs = needsRenewal(taken.blocks, kind);
-  console.log(`${tag} needsRenewal`, { needs, online: this.deps.isOnline(), alreadyRenewing: this.renewing.has(kind) });
-  if (needs && this.deps.isOnline() && !this.renewing.has(kind)) {
-    void this.renew(kind).catch((e) => console.error(`${tag} background renew FAILED`, e));
-  }
-  return taken.id;
-}
 
   private takeCapped(blocks: LeaseBlock[], kind: IdKind): { id: number; block: LeaseBlock; blocks: LeaseBlock[] } | null {
     // clamp every block to the legacy cap before taking

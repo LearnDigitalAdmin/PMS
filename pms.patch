@@ -1,0 +1,247 @@
+diff --git a/src/pages/tenants/AddTenant.tsx b/src/pages/tenants/AddTenant.tsx
+index 76f863a..d3f5988 100644
+--- a/src/pages/tenants/AddTenant.tsx
++++ b/src/pages/tenants/AddTenant.tsx
+@@ -1,6 +1,7 @@
+ import React, { useState, useEffect } from 'react';
+ import { X, User, Phone, Mail, MapPin, Banknote, Calendar, Save, AlertCircle } from 'lucide-react';
+ import { database } from '../../services/database/Database';
++import { TenantLimitError } from '../../services/database/Database';
+ import type { TenantInput, TenantWithInvoices, Unit } from '../../services/database/Database';
+ import { unitSizeLabel, unitConditionLabel } from '../../services/database/Units';
+ import { checkSafaricomPhone } from '../../utils/safaricom';
+@@ -99,8 +100,11 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
+ 
+     if (!formData.id.trim()) {
+       newErrors.id = 'Tenant id is required';
+-    } else if (formData.id.trim().length < 7 || formData.id.trim().length > 10) {
+-      newErrors.id = 'Name must be between 7 and 10 characters';
++    } else if (!/^\d{7,10}$/.test(formData.id.trim())) {
++      newErrors.id = 'National ID must be 7 to 10 digits';
++    } else if (formData.id.trim().startsWith('0') && !(tenant && String(tenant.id) === formData.id.trim())) {
++      // Stored as a number for now: a leading zero would be silently dropped, so refuse it instead of saving a different ID.
++      newErrors.id = 'IDs starting with 0 are not supported yet';
+     }
+ 
+     // Safaricom only (M-Pesa rent collection and SMS). An existing tenant's untouched number is left alone.
+@@ -181,7 +185,7 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
+       const tenantData: TenantInput = {
+         propertyId,
+         name: formData.name.trim(),
+-        id: parseFloat(formData.id) || undefined,
++        id: Number(formData.id.trim()) || undefined,
+         phone: (() => { const c = checkSafaricomPhone(formData.phone); return c.ok ? c.local : (formData.phone.trim() || undefined); })(),
+         email: formData.email.trim() || undefined,
+         unitNumber: formData.unitNumber.trim() || undefined,
+@@ -210,6 +214,7 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
+         alert('Connect once to keep adding.');
+         return;
+       }
++      if (error instanceof TenantLimitError) { alert(error.message); return; }
+       const reason = error instanceof Error && /unit/i.test(error.message) ? ` ${error.message}.` : '';
+       alert(`Failed to ${isEditMode ? 'update' : 'create'} tenant.${reason || ' Please try again.'}`);
+     } finally {
+diff --git a/src/services/database/Database.tsx b/src/services/database/Database.tsx
+index f29861f..1739444 100644
+--- a/src/services/database/Database.tsx
++++ b/src/services/database/Database.tsx
+@@ -2,6 +2,9 @@
+ import { type capSQLiteChanges } from '@capacitor-community/sqlite';
+ import { leaseNext, currentSession, officeCodeOf } from '../multiuser/runtime';
+ import { stampFor, paymentIdentity, officeInvoiceNumber, movesInvoice, APPLIED_SQL } from '../multiuser/stamp';
++
++/** Thrown when the plan's tenant cap is reached; the UI shows its message as is. */
++export class TenantLimitError extends Error { constructor(message: string) { super(message); this.name = 'TenantLimitError'; } }
+ import { invoiceKey as muInvoiceKey } from '../../types/multiuser';
+ import { invoiceKeyHash } from '../multiuser/fingerprint';
+ import { newUid } from '../multiuser/audit.logic';
+@@ -1627,8 +1630,7 @@ public async canCreateProperty(userId: number): Promise<{ allowed: boolean; reas
+ 
+ // 7. FIX: Enhanced canCreateTenant with real-time validation
+ private async generateTenantId(): Promise<number> {
+-  const leased = await leaseNext('tenant');
+-  if (leased !== null) return leased;
++  // Tenants are never leased: the ID is the national ID the user types. This legacy fallback only runs when none was given.
+   const query = `SELECT MAX(id) as max_id FROM tenants WHERE id >= 11111 AND id <= 1111109`;
+   const result = await this.db!.query(query);
+   const maxId = result.values?.[0]?.max_id || 11110;
+@@ -1662,7 +1664,7 @@ public async canCreateTenant(propertyId: number): Promise<{ allowed: boolean; re
+   const limits = USER_LIMITS[user.tier] || USER_LIMITS.free;
+ 
+   // The plan's TOTAL tenant cap (Enterprise: 1,000) applies across all the user's properties, whatever the per-property limit is.
+-  if (limits.totalTenants !== -1) {
++  if (Number.isFinite(limits.totalTenants) && limits.totalTenants > 0) {   // -1, 0, null, undefined, Infinity = unlimited
+     const totalResult = await this.db!.query(
+       `SELECT COUNT(*) AS count FROM tenants t JOIN properties p ON t.property_id = p.id
+         WHERE p.user_id = ? AND t.is_restricted = 0 AND p.is_restricted = 0`,
+@@ -2712,7 +2714,7 @@ async checkUserLimits(userId: number): Promise<{
+     // Check limits before creation
+     const canCreate = await this.canCreateTenant(tenant.propertyId);
+     if (!canCreate.allowed) {
+-      throw new Error(canCreate.reason);
++      throw new TenantLimitError(canCreate.reason);
+     }
+ 
+     // A tenant always leases one vacant unit. Rent (and the default deposit) come from that unit.
+@@ -2722,7 +2724,11 @@ async checkUserLimits(userId: number): Promise<{
+     const unit = await this.claimUnit(tenant.unitId, tenant.propertyId);
+ 
+     try {
+-      const newTenantId = await this.generateTenantId();
++      // The typed national ID is the tenant ID. Only generate one when the caller gave none.
++      const typedId = Number(tenant.id);
++      const newTenantId = Number.isSafeInteger(typedId) && typedId > 0 ? typedId : await this.generateTenantId();
++      const dup = await this.db!.query('SELECT 1 FROM tenants WHERE id = ?', [newTenantId]);
++      if (dup.values && dup.values.length > 0) throw new Error('A tenant with this ID number already exists.');
+ 
+       const query = `
+         INSERT INTO tenants (
+@@ -2733,7 +2739,7 @@ async checkUserLimits(userId: number): Promise<{
+       `;
+       
+       const result = await this.db!.run(query, [
+-        tenant.id || newTenantId,
++        newTenantId,
+         tenant.propertyId,
+         unit.id,
+         tenant.name,
+diff --git a/src/services/multiuser/idLease.logic.ts b/src/services/multiuser/idLease.logic.ts
+index dfc4add..6e03199 100644
+--- a/src/services/multiuser/idLease.logic.ts
++++ b/src/services/multiuser/idLease.logic.ts
+@@ -1,10 +1,10 @@
+ // Contract 7 — leased ID blocks. Pure allocator over a list of blocks; storage (SQLite) and the pmsLeaseIds callable live in
+ // idLease.ts. A block is the inclusive range [from, to]; `next` is the next unused id.
+-export type IdKind = 'property' | 'unit' | 'tenant' | 'invoice';
++export type IdKind = 'property' | 'unit' | 'invoice';
+ 
+ export interface LeaseBlock { kind: IdKind; from: number; to: number; next: number }
+ 
+-export const LEASE_SIZE: Record<IdKind, number> = { property: 20, unit: 100, tenant: 100, invoice: 200 };
++export const LEASE_SIZE: Record<IdKind, number> = { property: 20, unit: 100, invoice: 200 };
+ export const RENEW_BELOW = 0.25; // renew when less than 25% of the block is left
+ 
+ export function remaining(b: LeaseBlock): number {
+diff --git a/src/services/multiuser/idLease.test.ts b/src/services/multiuser/idLease.test.ts
+index 3906556..17246bc 100644
+--- a/src/services/multiuser/idLease.test.ts
++++ b/src/services/multiuser/idLease.test.ts
+@@ -21,7 +21,7 @@ function fakeServer(start: Record<IdKind, number>) {
+   const log: Array<[IdKind, number]> = [];
+   return { log, call: async (kind: IdKind, count: number) => { const from = next[kind]; next[kind] += count; log.push([kind, count]); return { from, to: from + count - 1 }; } };
+ }
+-const START = { property: 111, unit: 111001, tenant: 11111, invoice: 1111111 };
++const START = { property: 111, unit: 111001, invoice: 1111111 };
+ 
+ test('not multi-user: returns null and never calls the server (legacy generators stay in charge)', async () => {
+   const { db, ready } = mkdb(); await ready;
+@@ -50,7 +50,7 @@ test('two devices never collide, even creating at the same time', async () => {
+   const srv = fakeServer(START);
+   const la = new IdLeaser({ db: A.db, call: srv.call, isOnline: () => true, isMultiUser: async () => true });
+   const lb = new IdLeaser({ db: B.db, call: srv.call, isOnline: () => true, isMultiUser: async () => true });
+-  const got = await Promise.all(Array.from({ length: 120 }, (_, i) => (i % 2 ? la : lb).next('tenant')));
++  const got = await Promise.all(Array.from({ length: 120 }, (_, i) => (i % 2 ? la : lb).next('invoice')));
+   assert.equal(new Set(got).size, 120);
+ });
+ 
+@@ -98,7 +98,7 @@ test('kinds are independent and used-up blocks are pruned', async () => {
+   const srv = fakeServer(START);
+   const l = new IdLeaser({ db, call: srv.call, isOnline: () => true, isMultiUser: async () => true });
+   assert.equal(await l.next('property'), 111);
+-  assert.equal(await l.next('tenant'), 11111);
++  assert.equal(await l.next('invoice'), 1111111);
+   for (let i = 0; i < 25; i++) await l.next('property');    // crosses into a second block
+   const rows = raw.prepare(`SELECT kind, from_id FROM id_leases WHERE kind = 'property' ORDER BY from_id`).all();
+   assert.ok(rows.length <= 2);
+diff --git a/src/services/multiuser/idLease.ts b/src/services/multiuser/idLease.ts
+index 6e228e1..82c7f60 100644
+--- a/src/services/multiuser/idLease.ts
++++ b/src/services/multiuser/idLease.ts
+@@ -7,11 +7,10 @@ import type { IdKind, LeaseBlock } from './idLease.logic.ts';
+ import { MU_ERRORS } from '../../types/multiuser.ts';
+ 
+ /** The legacy app ranges (Database.tsx generators). A leased id past the cap is never used: same limit errors as today. */
+-export const ID_CAPS: Record<IdKind, number> = { property: 11109, unit: Number.MAX_SAFE_INTEGER, tenant: 1111109, invoice: 999_999_999 };
++export const ID_CAPS: Record<IdKind, number> = { property: 11109, unit: Number.MAX_SAFE_INTEGER, invoice: 999_999_999 };
+ const LIMIT_MESSAGE: Record<IdKind, string> = {
+   property: 'Maximum properties limit reached (11,000). Cannot create more properties.',
+   unit: 'Maximum units limit reached.',
+-  tenant: 'Maximum tenants limit reached (1.1M). Cannot create more tenants.',
+   invoice: 'Maximum invoices limit reached.',
+ };
+ 
+@@ -49,62 +48,23 @@ export class IdLeaser {
+   }
+ 
+   private async take(kind: IdKind): Promise<number | null> {
+-  const tag = `[IdLease:${kind}#${Math.random().toString(36).slice(2, 6)}]`;
+-  const snap = (blocks: any[]) => JSON.stringify(blocks, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+-
+-  const multiUser = await this.deps.isMultiUser();
+-  console.log(`${tag} start`, { multiUser, online: this.deps.isOnline(), renewing: [...this.renewing] });
+-  if (!multiUser) return null;
+-
+-  let blocks = await this.load();
+-  console.log(`${tag} loaded blocks (before)`, snap(blocks));
+-
+-  let taken = this.takeCapped(blocks, kind);
+-  console.log(`${tag} takeCapped #1`, taken ? { id: taken.id, block: taken.block } : null);
+-
+-  if (!taken) {
+-    if (!this.deps.isOnline()) {
+-      console.warn(`${tag} exhausted locally and offline`);
+-      throw new IdLeaseError(MU_ERRORS.idLeaseExhausted, 'Connect once to keep adding.');
+-    }
+-
+-    console.warn(`${tag} local blocks exhausted, calling renew()`);
+-    try {
++    if (!(await this.deps.isMultiUser())) return null;
++    let blocks = await this.load();
++    let taken = this.takeCapped(blocks, kind);
++    if (!taken) {
++      if (!this.deps.isOnline()) throw new IdLeaseError(MU_ERRORS.idLeaseExhausted, 'Connect once to keep adding.');
+       await this.renew(kind);
+-      console.log(`${tag} renew() finished OK`);
+-    } catch (e) {
+-      console.error(`${tag} renew() THREW`, e);
+-      throw e;
++      blocks = await this.load();
++      taken = this.takeCapped(blocks, kind);
++      if (!taken) throw new IdLeaseError('limit', LIMIT_MESSAGE[kind]);
+     }
+-
+-    blocks = await this.load();
+-    console.log(`${tag} loaded blocks (after renew)`, snap(blocks));
+-
+-    taken = this.takeCapped(blocks, kind);
+-    console.log(`${tag} takeCapped #2`, taken ? { id: taken.id, block: taken.block } : null);
+-
+-    if (!taken) {
+-      console.error(`${tag} LIMIT THROWN after renew`, {
+-        kind,
+-        message: LIMIT_MESSAGE[kind],
+-        blocksAfterRenew: snap(blocks),
+-        blockCount: blocks.length,
+-      });
+-      throw new IdLeaseError('limit', LIMIT_MESSAGE[kind]);
++    await this.deps.db.run('UPDATE id_leases SET next_id = ? WHERE kind = ? AND from_id = ?', [taken.block.next, kind, taken.block.from]);
++    if (needsRenewal(taken.blocks, kind) && this.deps.isOnline() && !this.renewing.has(kind)) {
++      void this.renew(kind).catch(() => undefined);
+     }
++    return taken.id;
+   }
+ 
+-  console.log(`${tag} UPDATE id_leases`, { kind, from: taken.block.from, newNext: taken.block.next, issuedId: taken.id });
+-  await this.deps.db.run('UPDATE id_leases SET next_id = ? WHERE kind = ? AND from_id = ?', [taken.block.next, kind, taken.block.from]);
+-
+-  const needs = needsRenewal(taken.blocks, kind);
+-  console.log(`${tag} needsRenewal`, { needs, online: this.deps.isOnline(), alreadyRenewing: this.renewing.has(kind) });
+-  if (needs && this.deps.isOnline() && !this.renewing.has(kind)) {
+-    void this.renew(kind).catch((e) => console.error(`${tag} background renew FAILED`, e));
+-  }
+-  return taken.id;
+-}
+-
+   private takeCapped(blocks: LeaseBlock[], kind: IdKind): { id: number; block: LeaseBlock; blocks: LeaseBlock[] } | null {
+     // clamp every block to the legacy cap before taking
+     const clamped = blocks.map((b) => (b.kind === kind ? { ...b, to: Math.min(b.to, ID_CAPS[kind]) } : b));

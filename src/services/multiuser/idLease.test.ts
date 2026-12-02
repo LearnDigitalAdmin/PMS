@@ -21,7 +21,7 @@ function fakeServer(start: Record<IdKind, number>) {
   const log: Array<[IdKind, number]> = [];
   return { log, call: async (kind: IdKind, count: number) => { const from = next[kind]; next[kind] += count; log.push([kind, count]); return { from, to: from + count - 1 }; } };
 }
-const START = { property: 111, unit: 111001, tenant: 11111, invoice: 1111111 };
+const START = { property: 111, unit: 111001, invoice: 1111111 };
 
 test('not multi-user: returns null and never calls the server (legacy generators stay in charge)', async () => {
   const { db, ready } = mkdb(); await ready;
@@ -50,7 +50,7 @@ test('two devices never collide, even creating at the same time', async () => {
   const srv = fakeServer(START);
   const la = new IdLeaser({ db: A.db, call: srv.call, isOnline: () => true, isMultiUser: async () => true });
   const lb = new IdLeaser({ db: B.db, call: srv.call, isOnline: () => true, isMultiUser: async () => true });
-  const got = await Promise.all(Array.from({ length: 120 }, (_, i) => (i % 2 ? la : lb).next('tenant')));
+  const got = await Promise.all(Array.from({ length: 120 }, (_, i) => (i % 2 ? la : lb).next('invoice')));
   assert.equal(new Set(got).size, 120);
 });
 
@@ -98,7 +98,7 @@ test('kinds are independent and used-up blocks are pruned', async () => {
   const srv = fakeServer(START);
   const l = new IdLeaser({ db, call: srv.call, isOnline: () => true, isMultiUser: async () => true });
   assert.equal(await l.next('property'), 111);
-  assert.equal(await l.next('tenant'), 11111);
+  assert.equal(await l.next('invoice'), 1111111);
   for (let i = 0; i < 25; i++) await l.next('property');    // crosses into a second block
   const rows = raw.prepare(`SELECT kind, from_id FROM id_leases WHERE kind = 'property' ORDER BY from_id`).all();
   assert.ok(rows.length <= 2);

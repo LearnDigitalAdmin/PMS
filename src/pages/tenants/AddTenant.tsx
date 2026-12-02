@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, User, Phone, Mail, MapPin, Banknote, Calendar, Save, AlertCircle } from 'lucide-react';
 import { database } from '../../services/database/Database';
+import { TenantLimitError } from '../../services/database/Database';
 import type { TenantInput, TenantWithInvoices, Unit } from '../../services/database/Database';
 import { unitSizeLabel, unitConditionLabel } from '../../services/database/Units';
 import { checkSafaricomPhone } from '../../utils/safaricom';
@@ -99,8 +100,11 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
 
     if (!formData.id.trim()) {
       newErrors.id = 'Tenant id is required';
-    } else if (formData.id.trim().length < 7 || formData.id.trim().length > 10) {
-      newErrors.id = 'Name must be between 7 and 10 characters';
+    } else if (!/^\d{7,10}$/.test(formData.id.trim())) {
+      newErrors.id = 'National ID must be 7 to 10 digits';
+    } else if (formData.id.trim().startsWith('0') && !(tenant && String(tenant.id) === formData.id.trim())) {
+      // Stored as a number for now: a leading zero would be silently dropped, so refuse it instead of saving a different ID.
+      newErrors.id = 'IDs starting with 0 are not supported yet';
     }
 
     // Safaricom only (M-Pesa rent collection and SMS). An existing tenant's untouched number is left alone.
@@ -181,7 +185,7 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
       const tenantData: TenantInput = {
         propertyId,
         name: formData.name.trim(),
-        id: parseFloat(formData.id) || undefined,
+        id: Number(formData.id.trim()) || undefined,
         phone: (() => { const c = checkSafaricomPhone(formData.phone); return c.ok ? c.local : (formData.phone.trim() || undefined); })(),
         email: formData.email.trim() || undefined,
         unitNumber: formData.unitNumber.trim() || undefined,
@@ -210,6 +214,7 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
         alert('Connect once to keep adding.');
         return;
       }
+      if (error instanceof TenantLimitError) { alert(error.message); return; }
       const reason = error instanceof Error && /unit/i.test(error.message) ? ` ${error.message}.` : '';
       alert(`Failed to ${isEditMode ? 'update' : 'create'} tenant.${reason || ' Please try again.'}`);
     } finally {

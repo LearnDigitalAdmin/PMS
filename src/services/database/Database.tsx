@@ -2,6 +2,9 @@
 import { type capSQLiteChanges } from '@capacitor-community/sqlite';
 import { leaseNext, currentSession, officeCodeOf } from '../multiuser/runtime';
 import { stampFor, paymentIdentity, officeInvoiceNumber, movesInvoice, APPLIED_SQL } from '../multiuser/stamp';
+
+/** Thrown when the plan's tenant cap is reached; the UI shows its message as is. */
+export class TenantLimitError extends Error { constructor(message: string) { super(message); this.name = 'TenantLimitError'; } }
 import { invoiceKey as muInvoiceKey } from '../../types/multiuser';
 import { invoiceKeyHash } from '../multiuser/fingerprint';
 import { newUid } from '../multiuser/audit.logic';
@@ -1627,8 +1630,7 @@ public async canCreateProperty(userId: number): Promise<{ allowed: boolean; reas
 
 // 7. FIX: Enhanced canCreateTenant with real-time validation
 private async generateTenantId(): Promise<number> {
-  const leased = await leaseNext('tenant');
-  if (leased !== null) return leased;
+  // Tenants are never leased: the ID is the national ID the user types. This legacy fallback only runs when none was given.
   const query = `SELECT MAX(id) as max_id FROM tenants WHERE id >= 11111 AND id <= 1111109`;
   const result = await this.db!.query(query);
   const maxId = result.values?.[0]?.max_id || 11110;
@@ -1662,7 +1664,7 @@ public async canCreateTenant(propertyId: number): Promise<{ allowed: boolean; re
   const limits = USER_LIMITS[user.tier] || USER_LIMITS.free;
 
   // The plan's TOTAL tenant cap (Enterprise: 1,000) applies across all the user's properties, whatever the per-property limit is.
-  if (limits.totalTenants !== -1) {
+  if (Number.isFinite(limits.totalTenants) && limits.totalTenants > 0) {   // -1, 0, null, undefined, Infinity = unlimited
     const totalResult = await this.db!.query(
       `SELECT COUNT(*) AS count FROM tenants t JOIN properties p ON t.property_id = p.id
         WHERE p.user_id = ? AND t.is_restricted = 0 AND p.is_restricted = 0`,
@@ -2712,7 +2714,7 @@ async checkUserLimits(userId: number): Promise<{
     // Check limits before creation
     const canCreate = await this.canCreateTenant(tenant.propertyId);
     if (!canCreate.allowed) {
-      throw new Error(canCreate.reason);
+      throw new TenantLimitError(canCreate.reason);
     }
 
     // A tenant always leases one vacant unit. Rent (and the default deposit) come from that unit.
@@ -2722,7 +2724,11 @@ async checkUserLimits(userId: number): Promise<{
     const unit = await this.claimUnit(tenant.unitId, tenant.propertyId);
 
     try {
-      const newTenantId = await this.generateTenantId();
+      // The typed national ID is the tenant ID. Only generate one when the caller gave none.
+      const typedId = Number(tenant.id);
+      const newTenantId = Number.isSafeInteger(typedId) && typedId > 0 ? typedId : await this.generateTenantId();
+      const dup = await this.db!.query('SELECT 1 FROM tenants WHERE id = ?', [newTenantId]);
+      if (dup.values && dup.values.length > 0) throw new Error('A tenant with this ID number already exists.');
 
       const query = `
         INSERT INTO tenants (
@@ -2733,7 +2739,7 @@ async checkUserLimits(userId: number): Promise<{
       `;
       
       const result = await this.db!.run(query, [
-        tenant.id || newTenantId,
+        newTenantId,
         tenant.propertyId,
         unit.id,
         tenant.name,

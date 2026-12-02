@@ -734,6 +734,12 @@ const AppContent: React.FC = () => {
 
 // Enhanced Main App Component with Sync Initialization
 // Enhanced Main App Component with FIXED Sync Initialization
+const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+  new Promise<T>((res, rej) => {
+    const t = setTimeout(() => rej(new Error('timeout')), ms);
+    p.then(v => { clearTimeout(t); res(v); }, e => { clearTimeout(t); rej(e); });
+  });
+
 const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -787,10 +793,6 @@ const App: React.FC = () => {
         await database.initializeDatabase(); // shared promise: safe to call again
         console.log('✅ Database initialized');
         
-        // STEP 2: Wait for database to settle
-        console.log('⏳ Step 2/3: Waiting for database to settle...');
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        
         // Check for dark mode preference
         const darkMode = localStorage.getItem('darkMode') === 'true' || 
           (!localStorage.getItem('darkMode') && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -813,69 +815,33 @@ const App: React.FC = () => {
                 storage: dbUser.storage
               });
               
-              // Check if we're online before trying Firestore
-              if (navigator.onLine) {
-                console.log('🌐 Online - checking Firestore for user updates...');
-                try {
-                  // downloadUserUpdates now returns the updated user data
-                  const firestoreUpdate = await firebaseSyncService.downloadUserUpdates(dbUser.id);
-                  
-                  if (firestoreUpdate) {
-                    console.log('✅ User data updated from Firestore:', firestoreUpdate);
-                    
-                    // Refresh user from database (it was already updated by downloadUserUpdates)
-                    dbUser = await database.getUserById(dbUser.id);
-                    
-                    if (dbUser) {
-                      console.log('Updated local user:', {
-                        email: dbUser.email,
-                        tier: dbUser.tier,
-                        type: dbUser.type,
-                        storage: dbUser.storage
-                      });
-                      localStorage.setItem('currentUser', JSON.stringify(dbUser));
-                    }
-                  }
-                } catch (firestoreError) {
-                  console.warn('⚠️ Could not check Firestore (will use local data):', firestoreError);
-                  // Continue with local user data - app should work offline
-                }
-              } else {
-                console.log('📴 Offline - using local user data');
-              }
-              
-              // Set user state
-              if (dbUser) {
-                setUser(dbUser);
-                
-                // Check if user has sync permissions
-                const canSync = dbUser.tier === 'business' || 
-                               dbUser.tier === 'pro' || 
-                               dbUser.tier === 'solo' || 
-                               dbUser.tier === 'enterprise' || 
-                               dbUser.storage === true;
-                
-                if (canSync && navigator.onLine) {
-                  console.log('🔄 User has sync permissions, initializing sync service...');
-                  
+              // Show the app now from local data; refresh from Firestore and start sync in the background
+              setUser(dbUser);
+              const localUser = dbUser;
+              void (async () => {
+                let u = localUser;
+                if (navigator.onLine) {
                   try {
-                    // ALWAYS initialize sync on app start (sets up listeners)
-                    await initializeSyncService(dbUser.id, 'app start');
-                  } catch (syncError) {
-                    console.error('❌ Sync initialization failed:', syncError);
-                    // Continue without sync - app should work offline
+                    const upd = await withTimeout(firebaseSyncService.downloadUserUpdates(u.id), 8000);
+                    if (upd) {
+                      const fresh = await database.getUserById(u.id);
+                      if (fresh) {
+                        u = fresh;
+                        localStorage.setItem('currentUser', JSON.stringify(fresh));
+                        setUser(fresh);
+                      }
+                    }
+                  } catch (firestoreError) {
+                    console.warn('⚠️ Could not check Firestore (will use local data):', firestoreError);
                   }
-                } else if (!canSync) {
-                  console.log('ℹ️ User has no sync permissions:', {
-                    email: dbUser.email,
-                    tier: dbUser.tier,
-                    type: dbUser.type,
-                    storage: dbUser.storage
-                  });
-                } else {
-                  console.log('📴 Offline - sync will initialize when online');
                 }
-              }
+                const canSync = u.tier === 'business' || u.tier === 'pro' || u.tier === 'solo' ||
+                                u.tier === 'enterprise' || u.storage === true;
+                if (canSync && navigator.onLine) {
+                  try { await initializeSyncService(u.id, 'app start'); }
+                  catch (syncError) { console.error('❌ Sync initialization failed:', syncError); }
+                }
+              })();
             }
           } catch (error) {
             console.error('❌ Failed to initialize saved user:', error);
@@ -884,9 +850,6 @@ const App: React.FC = () => {
         } else {
           console.log('ℹ️ No saved user found');
         }
-        
-        // Allow UI to render
-        await new Promise(resolve => setTimeout(resolve, 500));
         
       } catch (error) {
         console.error('❌ Failed to initialize app:', error);

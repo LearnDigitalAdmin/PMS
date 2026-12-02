@@ -1,10 +1,10 @@
 // Contract 7 — leased ID blocks. Pure allocator over a list of blocks; storage (SQLite) and the pmsLeaseIds callable live in
 // idLease.ts. A block is the inclusive range [from, to]; `next` is the next unused id.
-export type IdKind = 'property' | 'unit' | 'tenant' | 'invoice';
+export type IdKind = 'property' | 'unit' | 'invoice';
 
 export interface LeaseBlock { kind: IdKind; from: number; to: number; next: number }
 
-export const LEASE_SIZE: Record<IdKind, number> = { property: 20, unit: 100, tenant: 100, invoice: 200 };
+export const LEASE_SIZE: Record<IdKind, number> = { property: 20, unit: 100, invoice: 200 };
 export const RENEW_BELOW = 0.25; // renew when less than 25% of the block is left
 
 export function remaining(b: LeaseBlock): number {
