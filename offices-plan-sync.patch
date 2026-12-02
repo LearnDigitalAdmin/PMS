@@ -1,0 +1,291 @@
+diff --git a/src/pages/agents/AgentPerformance.tsx b/src/pages/agents/AgentPerformance.tsx
+index b701349..d82bba1 100644
+--- a/src/pages/agents/AgentPerformance.tsx
++++ b/src/pages/agents/AgentPerformance.tsx
+@@ -5,16 +5,20 @@ import { BarChart3 } from 'lucide-react';
+ import PageHeader from '../../components/ui/PageHeader';
+ import { EmptyState, ErrorState, inputCls, SkeletonList } from '../../components/ui/states';
+ import { api, KES, pct, thisMonth, today, useAsync } from '../shared/data';
++import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
+ import { factsByTenant } from '../shared/tenantFacts';
+ import { avgDaysToPay, dueInvoices } from '../../services/analytics/paymentPattern.ts';
+ import { rankRollups } from '../../services/analytics/propertyEconomics.ts';
+ 
+ const AgentPerformance: React.FC = () => {
+   const [month, setMonth] = useState(thisMonth());
++  const { officeId } = useOfficeFilter();
+   const { data, loading, error, reload } = useAsync(async () => {
+-    const [agents, offices, members, props, tenants, invoices, payments] = await Promise.all([api.rollups(month, 'agent'), api.rollups(month, 'office'), api.members(), api.properties(), api.tenants(), api.invoices(), api.payments()]);
+-    return { agents, offices, members, props, tenants, facts: factsByTenant(invoices, payments) };
+-  }, [month]);
++    const f = officeId ? { officeId } : undefined;
++    const [agents, offices, members, props, tenants, invoices, payments] = await Promise.all([api.rollups(month, 'agent'), api.rollups(month, 'office'), api.members(), api.properties(f), api.tenants(f), api.invoices(f), api.payments(f)]);
++    const mine = new Set(members.filter((m) => !officeId || m.officeId === officeId).map((m) => m.uid));
++    return { agents: officeId ? agents.filter((a) => mine.has(a.subjectId)) : agents, offices: officeId ? offices.filter((o) => o.subjectId === officeId) : offices, members, props, tenants, facts: factsByTenant(invoices, payments) };
++  }, [month, officeId]);
+   const rows = useMemo(() => {
+     if (!data) return [];
+     return rankRollups(data.agents, 'collectionRate').map((r) => {
+diff --git a/src/pages/communications/Communications.tsx b/src/pages/communications/Communications.tsx
+index 7bfa392..c84fc13 100644
+--- a/src/pages/communications/Communications.tsx
++++ b/src/pages/communications/Communications.tsx
+@@ -6,6 +6,7 @@ import { functions } from '../../services/database/FirebaseSync';
+ import { database } from '../../services/database/Database';
+ import { scopeSql } from '../../services/multiuser/repo';
+ import { useAuth } from '../../components/auh/AuthWrapper';
++import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
+ import { useSmsTokens } from '../../hooks/useSmsTokens';
+ import { memberService, scoped, usePermissions } from '../shared/ports';
+ import {
+@@ -33,6 +34,7 @@ const newId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.
+ const Communications: React.FC = () => {
+   const { user, company } = useAuth();
+   const { can } = usePermissions();
++  const { officeId } = useOfficeFilter();
+   const { tokens: credits } = useSmsTokens(user?.id);
+   const [all, setAll] = useState<Rec[]>([]);
+   const [loading, setLoading] = useState(true);
+@@ -53,20 +55,21 @@ const Communications: React.FC = () => {
+     (async () => {
+       const out: Rec[] = [];
+       try {
+-        for (const t of await scoped.tenants()) {
++        for (const t of await scoped.tenants(officeId ? { officeId } : undefined)) {
+           if ((t as any).status === 'moved_out' || !t.phone) continue;
+           out.push({ key: `t:${t.id}`, kind: 'tenant', name: t.name, label: t.name, sub: `${t.propertyName} · ${t.unit}`, phone: t.phone });
+         }
+       } catch (e) { console.error('comms tenants', e); }
+       try {
+         const sc = scopeSql('p');
+-        const r = await database.db!.query(`SELECT p.id, p.name, p.owner_phone FROM properties p WHERE ${sc.sql} AND p.is_restricted = 0 AND p.owner_phone IS NOT NULL AND p.owner_phone <> '' ORDER BY p.name COLLATE NOCASE`, sc.params as any[]);
++        const r = await database.db!.query(`SELECT p.id, p.name, p.owner_phone, p.office_id FROM properties p WHERE ${sc.sql} AND p.is_restricted = 0 AND p.owner_phone IS NOT NULL AND p.owner_phone <> '' ORDER BY p.name COLLATE NOCASE`, sc.params as any[]);
++        if (officeId) r.values = ((r.values ?? []) as any[]).filter((p) => (p.office_id ?? 'HO') === officeId);
+         for (const p of (r.values ?? []) as any[]) out.push({ key: `l:${p.id}`, kind: 'landlord', name: '', label: 'Landlord', sub: p.name, phone: String(p.owner_phone) });
+       } catch (e) { console.error('comms landlords', e); }
+       if (can('staff.view')) {
+         try {
+           for (const m of await memberService.list()) {
+-            if (m.status !== 'active' || !m.phone) continue;
++            if (m.status !== 'active' || !m.phone || (officeId && m.officeId !== officeId)) continue;
+             const kind: CommsKind = m.role === 'caretaker' ? 'caretaker' : m.role === 'agent' ? 'agent' : 'staff';
+             out.push({ key: `m:${m.uid}`, kind, name: m.name, label: m.name, sub: m.role.replace('_', ' '), phone: m.phone });
+           }
+@@ -75,7 +78,7 @@ const Communications: React.FC = () => {
+       if (live) { setAll(out); setLoading(false); }
+     })();
+     return () => { live = false; };
+-  }, [can]);
++  }, [can, officeId]);
+ 
+   const shown = useMemo(() => {
+     const s = q.trim().toLowerCase();
+diff --git a/src/pages/invoices/Invoices.tsx b/src/pages/invoices/Invoices.tsx
+index 8c0b76f..52dab25 100644
+--- a/src/pages/invoices/Invoices.tsx
++++ b/src/pages/invoices/Invoices.tsx
+@@ -1,5 +1,6 @@
+ import PageHeader, { HeaderAction } from '../../components/ui/PageHeader';
+ import React, { useState, useEffect, useMemo } from 'react';
++import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
+ import { 
+   Search, 
+   Filter, 
+@@ -31,6 +32,7 @@ interface InvoicesProps {
+ }
+ 
+ const Invoices: React.FC<InvoicesProps> = ({ user, userCompany }) => {
++  const { officeId: headerOfficeId } = useOfficeFilter();
+   const [invoices, setInvoices] = useState<InvoiceWithDetails[]>([]);
+   const [properties, setProperties] = useState<Property[]>([]);
+   const [loading, setLoading] = useState(true);
+@@ -91,8 +93,9 @@ const Invoices: React.FC<InvoicesProps> = ({ user, userCompany }) => {
+   // });
+ 
+   useEffect(() => {
++    setSelectedProperty(null);
+     loadData();
+-  }, []);
++  }, [headerOfficeId]);
+ 
+   // useEffect(() => {
+   //   applyFilters();
+@@ -100,13 +103,14 @@ const Invoices: React.FC<InvoicesProps> = ({ user, userCompany }) => {
+ 
+   useEffect(() => {
+   applyFilters(); // This will run on mount AND when currentDate changes
+-}, [searchTerm, filters, selectedProperty, currentDate]); // ← currentDate added here!
++}, [searchTerm, filters, selectedProperty, currentDate, headerOfficeId]); // ← currentDate added here!
+ 
+ // 4. applyFilters() uses the current month:
+ const applyFilters = async () => {
+   const newFilters: InvoiceFilters = {
+     ...filters,
+     propertyId: selectedProperty || undefined,
++    officeId: headerOfficeId,
+     billingMonth: getCurrentMonth() // Uses currentDate to get month
+   };
+ 
+@@ -142,13 +146,13 @@ const applyFilters = async () => {
+   };
+ 
+   const loadInvoices = async () => {
+-    const result = await database.getInvoices(filters);
++    const result = await database.getInvoices({ ...filters, officeId: headerOfficeId });
+     setInvoices(result);
+   };
+ 
+   const loadProperties = async () => {
+     const result = await database.getProperties(user!.id);
+-    setProperties(result);
++    setProperties(headerOfficeId ? result.filter((p) => (p.officeId ?? 'HO') === headerOfficeId) : result);
+   };
+ 
+   const handleRefresh = async () => {
+diff --git a/src/pages/properties/PropertyList.tsx b/src/pages/properties/PropertyList.tsx
+index d3a79d4..f2866a6 100644
+--- a/src/pages/properties/PropertyList.tsx
++++ b/src/pages/properties/PropertyList.tsx
+@@ -192,8 +192,9 @@ const Properties: React.FC<PropertyListProps> = ({
+   };
+ 
+   const filteredProperties = properties.filter(property =>
++    (!headerOfficeId || (property.officeId ?? 'HO') === headerOfficeId) && (
+     property.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+-    (property.address && property.address.toLowerCase().includes(searchTerm.toLowerCase()))
++    (property.address && property.address.toLowerCase().includes(searchTerm.toLowerCase())))
+   );
+ 
+   const resetForm = () => {
+diff --git a/src/pages/tenants/MoveOuts.tsx b/src/pages/tenants/MoveOuts.tsx
+index ee94c0d..1f9b8f1 100644
+--- a/src/pages/tenants/MoveOuts.tsx
++++ b/src/pages/tenants/MoveOuts.tsx
+@@ -2,12 +2,15 @@ import React from 'react';
+ import { DoorOpen } from 'lucide-react';
+ import PageHeader from '../../components/ui/PageHeader';
+ import { api, useAsync } from '../shared/data';
++import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
+ import { ErrorState, SkeletonList } from '../../components/ui/states';
+ import { EmptyMoveOuts, MoveOutCard } from './MoveOutPanel';
+ 
+ /** Move-out requests in scope: caretakers see what they raised, approvers see what needs a decision. */
+ const MoveOuts: React.FC = () => {
+-  const { data, loading, error, reload } = useAsync(() => api.moveOuts(), []);
++  const { officeId } = useOfficeFilter();
++  const { data: all, loading, error, reload } = useAsync(() => api.moveOuts(), []);
++  const data = all && officeId ? all.filter((m) => (m.officeId ?? 'HO') === officeId) : all;
+   const pending = (data ?? []).filter((m) => m.status === 'pending'); const done = (data ?? []).filter((m) => m.status !== 'pending');
+   return (
+     <div className="space-y-4">
+diff --git a/src/services/database/Database.tsx b/src/services/database/Database.tsx
+index 1739444..34e9765 100644
+--- a/src/services/database/Database.tsx
++++ b/src/services/database/Database.tsx
+@@ -354,6 +354,8 @@ export interface InvoiceFilters {
+   propertyId?: number;
+   tenantId?: number;
+   billingMonth?: string;
++  /** Header office switcher: only invoices of this office ('HO' = head office). */
++  officeId?: string;
+   isPaid?: boolean;
+   startDate?: string;
+   endDate?: string;
+@@ -1717,6 +1719,10 @@ async getInvoices(filters: InvoiceFilters = {}): Promise<InvoiceWithDetails[]> {
+     
+     const params = [];
+     
++    if (filters.officeId) {
++      query += " AND COALESCE(i.office_id, 'HO') = ?";
++      params.push(filters.officeId);
++    }
+     if (filters.propertyId) {
+       query += ' AND i.property_id = ?';
+       params.push(filters.propertyId);
+diff --git a/whatsapp/src/index.ts b/whatsapp/src/index.ts
+index a73db58..623ecef 100644
+--- a/whatsapp/src/index.ts
++++ b/whatsapp/src/index.ts
+@@ -511,6 +511,74 @@ export const sendCommsSms = onCall({
+   return { success: sent > 0, sent, failed: results.length - sent, skipped, tokensCharged: need - refund, results };
+ });
+ 
++// ============================================================================
++// syncMemberPlans — team members (office admins, agents, ...) INHERIT the head office plan.
++// Their own users/{nationalId} stub always carries the HO's tier, type, storage, trial flag and
++// subscriptionExpiry. Fires on (a) a ROOT account whose plan fields changed (payment, renewal,
++// expiry downgrade, admin edit) -> restamps every active member; (b) a member stub that is
++// created or edited -> restamps it from its root. Idempotent: it only writes when something
++// differs, so the stub write it causes ends the chain.
++// ============================================================================
++const PLAN_FIELDS = ["tier", "type", "storage", "isTrial", "subscriptionExpiry", "subscriptionExpiredAt", "planName", "isPremium"] as const;
++const MEMBER_COLLECTIONS = ["pms_staff", "pms_officers", "pms_agents"];
++const planVal = (v: unknown): string => {
++  const t = v as { toMillis?: () => number } | null | undefined;
++  return v === undefined || v === null ? "" : typeof t?.toMillis === "function" ? `t${t.toMillis()}` : JSON.stringify(v);
++};
++const isMemberStub = (d: FirebaseFirestore.DocumentData | undefined): boolean => !!d && (!!d.memberOf || d.creationType === "member");
++
++async function stampPlanFromRoot(ref: FirebaseFirestore.DocumentReference, stub: FirebaseFirestore.DocumentData, rootId: string, root: FirebaseFirestore.DocumentData): Promise<void> {
++  const patch: Record<string, unknown> = {};
++  for (const f of PLAN_FIELDS) {
++    if (planVal(root[f]) === planVal(stub[f])) continue;
++    patch[f] = root[f] === undefined || root[f] === null ? admin.firestore.FieldValue.delete() : root[f];
++  }
++  if (Object.keys(patch).length === 0) return;
++  patch.planInheritedFrom = rootId;
++  await ref.set(patch, { merge: true });
++}
++
++export const syncMemberPlans = onDocumentWritten({
++  document: "users/{uid}",
++  region: "africa-south1",
++}, async (event) => {
++  const after = event.data?.after;
++  if (!after?.exists) return;
++  const uid = event.params.uid as string;
++  const d = after.data() || {};
++
++  if (isMemberStub(d)) {   // a member stub: pull the plan from its root
++    let rootId = typeof d.memberOf === "string" || typeof d.memberOf === "number" ? String(d.memberOf) : "";
++    if (!rootId || rootId === uid || rootId === "true") {
++      rootId = "";
++      for (const c of MEMBER_COLLECTIONS) {
++        const q = await db.collection(c).where("nationalId", "==", uid).limit(5).get();
++        const m = q.docs.map((x) => x.data()).find((x) => x.status !== "removed" && x.rootId);
++        if (m) { rootId = String(m.rootId); break; }
++      }
++    }
++    if (!rootId || rootId === uid) return;
++    const root = (await db.collection("users").doc(rootId).get()).data();
++    if (root && !isMemberStub(root)) await stampPlanFromRoot(after.ref, d, rootId, root);
++    return;
++  }
++
++  // A root account: act only when a plan field changed.
++  const before = event.data?.before?.data() || {};
++  if (!PLAN_FIELDS.some((f) => planVal(before[f]) !== planVal(d[f]))) return;
++  const ids = new Set<string>();
++  for (const c of MEMBER_COLLECTIONS) {
++    const q = await db.collection(c).where("rootId", "==", uid).get();
++    q.docs.forEach((x) => { const m = x.data(); if (m.status !== "removed") { ids.add(x.id); if (m.nationalId) ids.add(String(m.nationalId)); } });
++  }
++  ids.delete(uid);
++  for (const id of ids) {
++    const ref = db.collection("users").doc(id);
++    const snap = await ref.get();
++    if (snap.exists && isMemberStub(snap.data())) await stampPlanFromRoot(ref, snap.data() || {}, uid, d);
++  }
++});
++
+ // ─── TRANSACTIONAL SMS TEMPLATES ─────────────────────────────────────────────
+ // Plain-text, max 300 chars, no emoji.
+ // These mirror the 3 WhatsApp templates but adapted for SMS constraints.
+@@ -1975,6 +2043,7 @@ export const jobSendSubscriptionReminders = onTaskDispatched(
+ 
+       for (const userDoc of usersSnapshot.docs) {
+         const userData = userDoc.data();
++        if (userData.memberOf || userData.creationType === "member") continue; // team members mirror the HO plan; only the HO account is reminded
+         const expiryDate = userData.subscriptionExpiry;
+         
+         if (!expiryDate) continue;

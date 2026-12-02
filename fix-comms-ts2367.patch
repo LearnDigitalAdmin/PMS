@@ -1,0 +1,13 @@
+diff --git a/src/pages/communications/Communications.tsx b/src/pages/communications/Communications.tsx
+index 7bfa392..ec835fd 100644
+--- a/src/pages/communications/Communications.tsx
++++ b/src/pages/communications/Communications.tsx
+@@ -213,7 +213,7 @@ const Communications: React.FC = () => {
+             </div>
+           )}
+           {(phase === 'edit' || phase === 'quoting') && (
+-            <button onClick={review} disabled={!canSend || phase === 'quoting'} className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-2">
++            <button onClick={review} disabled={!canSend} className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-2">
+               {phase === 'quoting' ? <Loader className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
+               {phase === 'quoting' ? 'Checking credits…' : `Review and send (${need} credit${need !== 1 ? 's' : ''})`}
+             </button>

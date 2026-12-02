@@ -354,6 +354,8 @@ export interface InvoiceFilters {
   propertyId?: number;
   tenantId?: number;
   billingMonth?: string;
+  /** Header office switcher: only invoices of this office ('HO' = head office). */
+  officeId?: string;
   isPaid?: boolean;
   startDate?: string;
   endDate?: string;
@@ -1717,6 +1719,10 @@ async getInvoices(filters: InvoiceFilters = {}): Promise<InvoiceWithDetails[]> {
     
     const params = [];
     
+    if (filters.officeId) {
+      query += " AND COALESCE(i.office_id, 'HO') = ?";
+      params.push(filters.officeId);
+    }
     if (filters.propertyId) {
       query += ' AND i.property_id = ?';
       params.push(filters.propertyId);

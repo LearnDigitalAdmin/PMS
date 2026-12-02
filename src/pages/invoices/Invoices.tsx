@@ -1,5 +1,6 @@
 import PageHeader, { HeaderAction } from '../../components/ui/PageHeader';
 import React, { useState, useEffect, useMemo } from 'react';
+import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
 import { 
   Search, 
   Filter, 
@@ -31,6 +32,7 @@ interface InvoicesProps {
 }
 
 const Invoices: React.FC<InvoicesProps> = ({ user, userCompany }) => {
+  const { officeId: headerOfficeId } = useOfficeFilter();
   const [invoices, setInvoices] = useState<InvoiceWithDetails[]>([]);
   const [properties, setProperties] = useState<Property[]>([]);
   const [loading, setLoading] = useState(true);
@@ -91,8 +93,9 @@ const Invoices: React.FC<InvoicesProps> = ({ user, userCompany }) => {
   // });
 
   useEffect(() => {
+    setSelectedProperty(null);
     loadData();
-  }, []);
+  }, [headerOfficeId]);
 
   // useEffect(() => {
   //   applyFilters();
@@ -100,13 +103,14 @@ const Invoices: React.FC<InvoicesProps> = ({ user, userCompany }) => {
 
   useEffect(() => {
   applyFilters(); // This will run on mount AND when currentDate changes
-}, [searchTerm, filters, selectedProperty, currentDate]); // ← currentDate added here!
+}, [searchTerm, filters, selectedProperty, currentDate, headerOfficeId]); // ← currentDate added here!
 
 // 4. applyFilters() uses the current month:
 const applyFilters = async () => {
   const newFilters: InvoiceFilters = {
     ...filters,
     propertyId: selectedProperty || undefined,
+    officeId: headerOfficeId,
     billingMonth: getCurrentMonth() // Uses currentDate to get month
   };
 
@@ -142,13 +146,13 @@ const applyFilters = async () => {
   };
 
   const loadInvoices = async () => {
-    const result = await database.getInvoices(filters);
+    const result = await database.getInvoices({ ...filters, officeId: headerOfficeId });
     setInvoices(result);
   };
 
   const loadProperties = async () => {
     const result = await database.getProperties(user!.id);
-    setProperties(result);
+    setProperties(headerOfficeId ? result.filter((p) => (p.officeId ?? 'HO') === headerOfficeId) : result);
   };
 
   const handleRefresh = async () => {

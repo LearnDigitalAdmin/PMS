@@ -6,6 +6,7 @@ import { functions } from '../../services/database/FirebaseSync';
 import { database } from '../../services/database/Database';
 import { scopeSql } from '../../services/multiuser/repo';
 import { useAuth } from '../../components/auh/AuthWrapper';
+import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
 import { useSmsTokens } from '../../hooks/useSmsTokens';
 import { memberService, scoped, usePermissions } from '../shared/ports';
 import {
@@ -33,6 +34,7 @@ const newId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.
 const Communications: React.FC = () => {
   const { user, company } = useAuth();
   const { can } = usePermissions();
+  const { officeId } = useOfficeFilter();
   const { tokens: credits } = useSmsTokens(user?.id);
   const [all, setAll] = useState<Rec[]>([]);
   const [loading, setLoading] = useState(true);
@@ -53,20 +55,21 @@ const Communications: React.FC = () => {
     (async () => {
       const out: Rec[] = [];
       try {
-        for (const t of await scoped.tenants()) {
+        for (const t of await scoped.tenants(officeId ? { officeId } : undefined)) {
           if ((t as any).status === 'moved_out' || !t.phone) continue;
           out.push({ key: `t:${t.id}`, kind: 'tenant', name: t.name, label: t.name, sub: `${t.propertyName} · ${t.unit}`, phone: t.phone });
         }
       } catch (e) { console.error('comms tenants', e); }
       try {
         const sc = scopeSql('p');
-        const r = await database.db!.query(`SELECT p.id, p.name, p.owner_phone FROM properties p WHERE ${sc.sql} AND p.is_restricted = 0 AND p.owner_phone IS NOT NULL AND p.owner_phone <> '' ORDER BY p.name COLLATE NOCASE`, sc.params as any[]);
+        const r = await database.db!.query(`SELECT p.id, p.name, p.owner_phone, p.office_id FROM properties p WHERE ${sc.sql} AND p.is_restricted = 0 AND p.owner_phone IS NOT NULL AND p.owner_phone <> '' ORDER BY p.name COLLATE NOCASE`, sc.params as any[]);
+        if (officeId) r.values = ((r.values ?? []) as any[]).filter((p) => (p.office_id ?? 'HO') === officeId);
         for (const p of (r.values ?? []) as any[]) out.push({ key: `l:${p.id}`, kind: 'landlord', name: '', label: 'Landlord', sub: p.name, phone: String(p.owner_phone) });
       } catch (e) { console.error('comms landlords', e); }
       if (can('staff.view')) {
         try {
           for (const m of await memberService.list()) {
-            if (m.status !== 'active' || !m.phone) continue;
+            if (m.status !== 'active' || !m.phone || (officeId && m.officeId !== officeId)) continue;
             const kind: CommsKind = m.role === 'caretaker' ? 'caretaker' : m.role === 'agent' ? 'agent' : 'staff';
             out.push({ key: `m:${m.uid}`, kind, name: m.name, label: m.name, sub: m.role.replace('_', ' '), phone: m.phone });
           }
@@ -75,7 +78,7 @@ const Communications: React.FC = () => {
       if (live) { setAll(out); setLoading(false); }
     })();
     return () => { live = false; };
-  }, [can]);
+  }, [can, officeId]);
 
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -213,7 +216,7 @@ const Communications: React.FC = () => {
             </div>
           )}
           {(phase === 'edit' || phase === 'quoting') && (
-            <button onClick={review} disabled={!canSend || phase === 'quoting'} className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-2">
+            <button onClick={review} disabled={!canSend} className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-2">
               {phase === 'quoting' ? <Loader className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
               {phase === 'quoting' ? 'Checking credits…' : `Review and send (${need} credit${need !== 1 ? 's' : ''})`}
             </button>

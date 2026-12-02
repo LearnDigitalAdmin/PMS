@@ -5,16 +5,20 @@ import { BarChart3 } from 'lucide-react';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, ErrorState, inputCls, SkeletonList } from '../../components/ui/states';
 import { api, KES, pct, thisMonth, today, useAsync } from '../shared/data';
+import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
 import { factsByTenant } from '../shared/tenantFacts';
 import { avgDaysToPay, dueInvoices } from '../../services/analytics/paymentPattern.ts';
 import { rankRollups } from '../../services/analytics/propertyEconomics.ts';
 
 const AgentPerformance: React.FC = () => {
   const [month, setMonth] = useState(thisMonth());
+  const { officeId } = useOfficeFilter();
   const { data, loading, error, reload } = useAsync(async () => {
-    const [agents, offices, members, props, tenants, invoices, payments] = await Promise.all([api.rollups(month, 'agent'), api.rollups(month, 'office'), api.members(), api.properties(), api.tenants(), api.invoices(), api.payments()]);
-    return { agents, offices, members, props, tenants, facts: factsByTenant(invoices, payments) };
-  }, [month]);
+    const f = officeId ? { officeId } : undefined;
+    const [agents, offices, members, props, tenants, invoices, payments] = await Promise.all([api.rollups(month, 'agent'), api.rollups(month, 'office'), api.members(), api.properties(f), api.tenants(f), api.invoices(f), api.payments(f)]);
+    const mine = new Set(members.filter((m) => !officeId || m.officeId === officeId).map((m) => m.uid));
+    return { agents: officeId ? agents.filter((a) => mine.has(a.subjectId)) : agents, offices: officeId ? offices.filter((o) => o.subjectId === officeId) : offices, members, props, tenants, facts: factsByTenant(invoices, payments) };
+  }, [month, officeId]);
   const rows = useMemo(() => {
     if (!data) return [];
     return rankRollups(data.agents, 'collectionRate').map((r) => {

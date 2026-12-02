@@ -2,12 +2,15 @@ import React from 'react';
 import { DoorOpen } from 'lucide-react';
 import PageHeader from '../../components/ui/PageHeader';
 import { api, useAsync } from '../shared/data';
+import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
 import { ErrorState, SkeletonList } from '../../components/ui/states';
 import { EmptyMoveOuts, MoveOutCard } from './MoveOutPanel';
 
 /** Move-out requests in scope: caretakers see what they raised, approvers see what needs a decision. */
 const MoveOuts: React.FC = () => {
-  const { data, loading, error, reload } = useAsync(() => api.moveOuts(), []);
+  const { officeId } = useOfficeFilter();
+  const { data: all, loading, error, reload } = useAsync(() => api.moveOuts(), []);
+  const data = all && officeId ? all.filter((m) => (m.officeId ?? 'HO') === officeId) : all;
   const pending = (data ?? []).filter((m) => m.status === 'pending'); const done = (data ?? []).filter((m) => m.status !== 'pending');
   return (
     <div className="space-y-4">

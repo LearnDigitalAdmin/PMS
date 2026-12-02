@@ -511,6 +511,74 @@ export const sendCommsSms = onCall({
   return { success: sent > 0, sent, failed: results.length - sent, skipped, tokensCharged: need - refund, results };
 });
 
+// ============================================================================
+// syncMemberPlans — team members (office admins, agents, ...) INHERIT the head office plan.
+// Their own users/{nationalId} stub always carries the HO's tier, type, storage, trial flag and
+// subscriptionExpiry. Fires on (a) a ROOT account whose plan fields changed (payment, renewal,
+// expiry downgrade, admin edit) -> restamps every active member; (b) a member stub that is
+// created or edited -> restamps it from its root. Idempotent: it only writes when something
+// differs, so the stub write it causes ends the chain.
+// ============================================================================
+const PLAN_FIELDS = ["tier", "type", "storage", "isTrial", "subscriptionExpiry", "subscriptionExpiredAt", "planName", "isPremium"] as const;
+const MEMBER_COLLECTIONS = ["pms_staff", "pms_officers", "pms_agents"];
+const planVal = (v: unknown): string => {
+  const t = v as { toMillis?: () => number } | null | undefined;
+  return v === undefined || v === null ? "" : typeof t?.toMillis === "function" ? `t${t.toMillis()}` : JSON.stringify(v);
+};
+const isMemberStub = (d: FirebaseFirestore.DocumentData | undefined): boolean => !!d && (!!d.memberOf || d.creationType === "member");
+
+async function stampPlanFromRoot(ref: FirebaseFirestore.DocumentReference, stub: FirebaseFirestore.DocumentData, rootId: string, root: FirebaseFirestore.DocumentData): Promise<void> {
+  const patch: Record<string, unknown> = {};
+  for (const f of PLAN_FIELDS) {
+    if (planVal(root[f]) === planVal(stub[f])) continue;
+    patch[f] = root[f] === undefined || root[f] === null ? admin.firestore.FieldValue.delete() : root[f];
+  }
+  if (Object.keys(patch).length === 0) return;
+  patch.planInheritedFrom = rootId;
+  await ref.set(patch, { merge: true });
+}
+
+export const syncMemberPlans = onDocumentWritten({
+  document: "users/{uid}",
+  region: "africa-south1",
+}, async (event) => {
+  const after = event.data?.after;
+  if (!after?.exists) return;
+  const uid = event.params.uid as string;
+  const d = after.data() || {};
+
+  if (isMemberStub(d)) {   // a member stub: pull the plan from its root
+    let rootId = typeof d.memberOf === "string" || typeof d.memberOf === "number" ? String(d.memberOf) : "";
+    if (!rootId || rootId === uid || rootId === "true") {
+      rootId = "";
+      for (const c of MEMBER_COLLECTIONS) {
+        const q = await db.collection(c).where("nationalId", "==", uid).limit(5).get();
+        const m = q.docs.map((x) => x.data()).find((x) => x.status !== "removed" && x.rootId);
+        if (m) { rootId = String(m.rootId); break; }
+      }
+    }
+    if (!rootId || rootId === uid) return;
+    const root = (await db.collection("users").doc(rootId).get()).data();
+    if (root && !isMemberStub(root)) await stampPlanFromRoot(after.ref, d, rootId, root);
+    return;
+  }
+
+  // A root account: act only when a plan field changed.
+  const before = event.data?.before?.data() || {};
+  if (!PLAN_FIELDS.some((f) => planVal(before[f]) !== planVal(d[f]))) return;
+  const ids = new Set<string>();
+  for (const c of MEMBER_COLLECTIONS) {
+    const q = await db.collection(c).where("rootId", "==", uid).get();
+    q.docs.forEach((x) => { const m = x.data(); if (m.status !== "removed") { ids.add(x.id); if (m.nationalId) ids.add(String(m.nationalId)); } });
+  }
+  ids.delete(uid);
+  for (const id of ids) {
+    const ref = db.collection("users").doc(id);
+    const snap = await ref.get();
+    if (snap.exists && isMemberStub(snap.data())) await stampPlanFromRoot(ref, snap.data() || {}, uid, d);
+  }
+});
+
 // ─── TRANSACTIONAL SMS TEMPLATES ─────────────────────────────────────────────
 // Plain-text, max 300 chars, no emoji.
 // These mirror the 3 WhatsApp templates but adapted for SMS constraints.
@@ -1975,6 +2043,7 @@ export const jobSendSubscriptionReminders = onTaskDispatched(
 
       for (const userDoc of usersSnapshot.docs) {
         const userData = userDoc.data();
+        if (userData.memberOf || userData.creationType === "member") continue; // team members mirror the HO plan; only the HO account is reminded
         const expiryDate = userData.subscriptionExpiry;
         
         if (!expiryDate) continue;

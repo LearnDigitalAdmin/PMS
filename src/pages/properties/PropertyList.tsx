@@ -192,8 +192,9 @@ const Properties: React.FC<PropertyListProps> = ({
   };
 
   const filteredProperties = properties.filter(property =>
+    (!headerOfficeId || (property.officeId ?? 'HO') === headerOfficeId) && (
     property.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (property.address && property.address.toLowerCase().includes(searchTerm.toLowerCase()))
+    (property.address && property.address.toLowerCase().includes(searchTerm.toLowerCase())))
   );
 
   const resetForm = () => {
