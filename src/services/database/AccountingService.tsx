@@ -149,11 +149,15 @@ class AccountingService {
     return { ...result, propertyId, propertyName: String(prop.name), includeBillsSource: source };
   }
 
-  /** Every non-restricted property of the user for one month (or just the one given). */
-  async getPortfolioMonth(userId: number, month: string, propertyId?: number): Promise<PropertyMonthView[]> {
+  /** Every non-restricted property of the user for one month (or just the one given). `opts.officeId` narrows to one office ('HO' = head office; unset = all). */
+  async getPortfolioMonth(userId: number, month: string, propertyId?: number, opts?: { officeId?: string }): Promise<PropertyMonthView[]> {
+    const params: Array<number | string> = [userId];
+    let extra = '';
+    if (propertyId) { extra += ' AND id = ?'; params.push(propertyId); }
+    if (opts?.officeId) { extra += " AND COALESCE(office_id, 'HO') = ?"; params.push(opts.officeId); }
     const rows = await database.db!.query(
-      `SELECT id FROM properties WHERE user_id = ? AND is_restricted = 0${propertyId ? ' AND id = ?' : ''} ORDER BY name`,
-      propertyId ? [userId, propertyId] : [userId]
+      `SELECT id FROM properties WHERE user_id = ? AND is_restricted = 0${extra} ORDER BY name`,
+      params
     );
     const out: PropertyMonthView[] = [];
     for (const r of rows.values || []) {

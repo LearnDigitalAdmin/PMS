@@ -295,7 +295,7 @@ export const money = {
 /** Same API as today's accounting service. Optional { officeId } is accepted on getPortfolioMonth. */
 export const accountingScoped = {
   getPropertyMonth: accountingService.getPropertyMonth.bind(accountingService),
-  getPortfolioMonth: (userId: number, month: string, propertyId?: number, _opts?: { officeId?: string }) => accountingService.getPortfolioMonth(userId, month, propertyId),
+  getPortfolioMonth: (userId: number, month: string, propertyId?: number, opts?: { officeId?: string }) => accountingService.getPortfolioMonth(userId, month, propertyId, opts),
 };
 
 // ---- extra ports (NOT in contract section 14) ----

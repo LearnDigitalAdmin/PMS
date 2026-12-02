@@ -13,14 +13,13 @@ import { AgeingBars } from '../dashboard/AgencyDashboard';
 import type { JournalEntry } from '../../services/analytics/rows.ts';
 import type { PropertyMonthView } from '../../services/database/AccountingService';
 
-type Portfolio = (userId: number, month: string, propertyId?: number, opts?: { officeId?: string }) => Promise<PropertyMonthView[]>;
 const ACCOUNTS = [['external_income', 'External income'], ['expense_adjustment', 'Expense adjustment'], ['write_off', 'Write-off'], ['other', 'Other']] as const;
 
 const AccountantDashboard: React.FC = () => {
   const { user } = useAuth(); const { can } = usePermissions(); const { offices } = useSession(); const { officeId } = useOfficeFilter();
   const [month, setMonth] = useState(thisMonth()); const [adj, setAdj] = useState(false); const [acct, setAcct] = useState<string>('other'); const [amt, setAmt] = useState(''); const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
   const { data, loading, error, reload } = useAsync(async () => {
-    const [views, offRoll, journal] = await Promise.all([(accountingScoped.getPortfolioMonth as Portfolio)(Number(user?.id), month, undefined, { officeId }), api.rollups(month, 'office'), journalService.list(month) as Promise<JournalEntry[]>]);
+    const [views, offRoll, journal] = await Promise.all([accountingScoped.getPortfolioMonth(Number(user?.id), month, undefined, { officeId }), api.rollups(month, 'office'), journalService.list(month) as Promise<JournalEntry[]>]);
     return { views, offRoll: officeId ? offRoll.filter((r) => r.subjectId === officeId) : offRoll, journal: officeId ? journal.filter((j) => j.officeId === officeId) : journal };
   }, [month, officeId, user?.id]);
 
@@ -88,6 +87,7 @@ const AccountantDashboard: React.FC = () => {
         </>
       )}
       <ConfirmDialog open={adj} noteMin={5} noteLabel="Reason for the adjustment" title="Add journal adjustment" confirmLabel="Save adjustment" busy={busy} error={err} onConfirm={saveAdj} onCancel={() => setAdj(false)}>
+        <p className="text-xs text-ink-subtle">Posting to: {officeId ? (officeId === 'HO' ? 'Head Office' : offices.find((o) => o.id === officeId)?.name ?? officeId) : 'Head Office (no office selected)'}</p>
         <Field id="adj-acct" label="Account"><select id="adj-acct" className={inputCls} value={acct} onChange={(e) => setAcct(e.target.value)}>{ACCOUNTS.map(([a, l]) => <option key={a} value={a}>{l}</option>)}</select></Field>
         <Field id="adj-amt" label="Amount (KES, negative to reduce)"><input id="adj-amt" className={inputCls} inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value.replace(/[^\d.-]/g, ''))} /></Field>
       </ConfirmDialog>

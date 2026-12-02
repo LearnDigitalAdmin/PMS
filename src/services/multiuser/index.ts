@@ -128,11 +128,10 @@ export const money = {
   reversePayment: (uid: string, note: string) => moneyOps.reversePayment(uid, note),
 };
 
-/** Same API as today's accounting service. Optional { officeId } is accepted on getPortfolioMonth (office filter: next step). */
+/** Same API as today's accounting service. Optional { officeId } narrows getPortfolioMonth to one office ('HO' = head office). */
 export const accountingScoped = {
   getPropertyMonth: accountingService.getPropertyMonth.bind(accountingService),
-  // `opts.officeId` is accepted so screens can pass it now; it is applied once the accounting engine takes an office filter.
-  getPortfolioMonth: (userId: number, month: string, propertyId?: number, opts?: { officeId?: string }) => { void opts; return accountingService.getPortfolioMonth(userId, month, propertyId); },
+  getPortfolioMonth: (userId: number, month: string, propertyId?: number, opts?: { officeId?: string }) => accountingService.getPortfolioMonth(userId, month, propertyId, opts),
 };
 
 // ---- extra ports (contract 17.4) ----

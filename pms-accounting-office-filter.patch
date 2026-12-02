@@ -1,0 +1,83 @@
+diff --git a/src/pages/accountant/AccountantDashboard.tsx b/src/pages/accountant/AccountantDashboard.tsx
+index 894a1b0..b27a8d4 100644
+--- a/src/pages/accountant/AccountantDashboard.tsx
++++ b/src/pages/accountant/AccountantDashboard.tsx
+@@ -13,14 +13,13 @@ import { AgeingBars } from '../dashboard/AgencyDashboard';
+ import type { JournalEntry } from '../../services/analytics/rows.ts';
+ import type { PropertyMonthView } from '../../services/database/AccountingService';
+ 
+-type Portfolio = (userId: number, month: string, propertyId?: number, opts?: { officeId?: string }) => Promise<PropertyMonthView[]>;
+ const ACCOUNTS = [['external_income', 'External income'], ['expense_adjustment', 'Expense adjustment'], ['write_off', 'Write-off'], ['other', 'Other']] as const;
+ 
+ const AccountantDashboard: React.FC = () => {
+   const { user } = useAuth(); const { can } = usePermissions(); const { offices } = useSession(); const { officeId } = useOfficeFilter();
+   const [month, setMonth] = useState(thisMonth()); const [adj, setAdj] = useState(false); const [acct, setAcct] = useState<string>('other'); const [amt, setAmt] = useState(''); const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+   const { data, loading, error, reload } = useAsync(async () => {
+-    const [views, offRoll, journal] = await Promise.all([(accountingScoped.getPortfolioMonth as Portfolio)(Number(user?.id), month, undefined, { officeId }), api.rollups(month, 'office'), journalService.list(month) as Promise<JournalEntry[]>]);
++    const [views, offRoll, journal] = await Promise.all([accountingScoped.getPortfolioMonth(Number(user?.id), month, undefined, { officeId }), api.rollups(month, 'office'), journalService.list(month) as Promise<JournalEntry[]>]);
+     return { views, offRoll: officeId ? offRoll.filter((r) => r.subjectId === officeId) : offRoll, journal: officeId ? journal.filter((j) => j.officeId === officeId) : journal };
+   }, [month, officeId, user?.id]);
+ 
+@@ -88,6 +87,7 @@ const AccountantDashboard: React.FC = () => {
+         </>
+       )}
+       <ConfirmDialog open={adj} noteMin={5} noteLabel="Reason for the adjustment" title="Add journal adjustment" confirmLabel="Save adjustment" busy={busy} error={err} onConfirm={saveAdj} onCancel={() => setAdj(false)}>
++        <p className="text-xs text-ink-subtle">Posting to: {officeId ? (officeId === 'HO' ? 'Head Office' : offices.find((o) => o.id === officeId)?.name ?? officeId) : 'Head Office (no office selected)'}</p>
+         <Field id="adj-acct" label="Account"><select id="adj-acct" className={inputCls} value={acct} onChange={(e) => setAcct(e.target.value)}>{ACCOUNTS.map(([a, l]) => <option key={a} value={a}>{l}</option>)}</select></Field>
+         <Field id="adj-amt" label="Amount (KES, negative to reduce)"><input id="adj-amt" className={inputCls} inputMode="decimal" value={amt} onChange={(e) => setAmt(e.target.value.replace(/[^\d.-]/g, ''))} /></Field>
+       </ConfirmDialog>
+diff --git a/src/services/database/AccountingService.tsx b/src/services/database/AccountingService.tsx
+index 0eab478..bd8659a 100644
+--- a/src/services/database/AccountingService.tsx
++++ b/src/services/database/AccountingService.tsx
+@@ -149,11 +149,15 @@ class AccountingService {
+     return { ...result, propertyId, propertyName: String(prop.name), includeBillsSource: source };
+   }
+ 
+-  /** Every non-restricted property of the user for one month (or just the one given). */
+-  async getPortfolioMonth(userId: number, month: string, propertyId?: number): Promise<PropertyMonthView[]> {
++  /** Every non-restricted property of the user for one month (or just the one given). `opts.officeId` narrows to one office ('HO' = head office; unset = all). */
++  async getPortfolioMonth(userId: number, month: string, propertyId?: number, opts?: { officeId?: string }): Promise<PropertyMonthView[]> {
++    const params: Array<number | string> = [userId];
++    let extra = '';
++    if (propertyId) { extra += ' AND id = ?'; params.push(propertyId); }
++    if (opts?.officeId) { extra += " AND COALESCE(office_id, 'HO') = ?"; params.push(opts.officeId); }
+     const rows = await database.db!.query(
+-      `SELECT id FROM properties WHERE user_id = ? AND is_restricted = 0${propertyId ? ' AND id = ?' : ''} ORDER BY name`,
+-      propertyId ? [userId, propertyId] : [userId]
++      `SELECT id FROM properties WHERE user_id = ? AND is_restricted = 0${extra} ORDER BY name`,
++      params
+     );
+     const out: PropertyMonthView[] = [];
+     for (const r of rows.values || []) {
+diff --git a/src/services/multiuser/__mocks__/index.ts b/src/services/multiuser/__mocks__/index.ts
+index b2461f3..3e4e5f5 100644
+--- a/src/services/multiuser/__mocks__/index.ts
++++ b/src/services/multiuser/__mocks__/index.ts
+@@ -295,7 +295,7 @@ export const money = {
+ /** Same API as today's accounting service. Optional { officeId } is accepted on getPortfolioMonth. */
+ export const accountingScoped = {
+   getPropertyMonth: accountingService.getPropertyMonth.bind(accountingService),
+-  getPortfolioMonth: (userId: number, month: string, propertyId?: number, _opts?: { officeId?: string }) => accountingService.getPortfolioMonth(userId, month, propertyId),
++  getPortfolioMonth: (userId: number, month: string, propertyId?: number, opts?: { officeId?: string }) => accountingService.getPortfolioMonth(userId, month, propertyId, opts),
+ };
+ 
+ // ---- extra ports (NOT in contract section 14) ----
+diff --git a/src/services/multiuser/index.ts b/src/services/multiuser/index.ts
+index eb8750e..c344715 100644
+--- a/src/services/multiuser/index.ts
++++ b/src/services/multiuser/index.ts
+@@ -128,11 +128,10 @@ export const money = {
+   reversePayment: (uid: string, note: string) => moneyOps.reversePayment(uid, note),
+ };
+ 
+-/** Same API as today's accounting service. Optional { officeId } is accepted on getPortfolioMonth (office filter: next step). */
++/** Same API as today's accounting service. Optional { officeId } narrows getPortfolioMonth to one office ('HO' = head office). */
+ export const accountingScoped = {
+   getPropertyMonth: accountingService.getPropertyMonth.bind(accountingService),
+-  // `opts.officeId` is accepted so screens can pass it now; it is applied once the accounting engine takes an office filter.
+-  getPortfolioMonth: (userId: number, month: string, propertyId?: number, opts?: { officeId?: string }) => { void opts; return accountingService.getPortfolioMonth(userId, month, propertyId); },
++  getPortfolioMonth: (userId: number, month: string, propertyId?: number, opts?: { officeId?: string }) => accountingService.getPortfolioMonth(userId, month, propertyId, opts),
+ };
+ 
+ // ---- extra ports (contract 17.4) ----
