@@ -195,6 +195,8 @@ export interface UnitInput {
 export interface PropertyWithUnits {
   id: number;
   userId: number;
+  /** Multi-user: the office this property belongs to (undefined = head office). */
+  officeId?: string;
   companyId?: number;
   name: string;
   address?: string;

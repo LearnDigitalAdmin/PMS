@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building, FileText, Banknote, MessageSquare, ArrowDown, CheckCircle2 } from 'lucide-react';
+import { Building, Users, Calculator, Banknote, MessageSquare, ArrowDown, CheckCircle2 } from 'lucide-react';
 
 interface HeroSectionProps {
   onGetStarted: () => void;
@@ -8,8 +8,9 @@ interface HeroSectionProps {
 
 const features = [
   { icon: Building, text: 'Track every property and unit in one place' },
-  { icon: FileText, text: 'Generate invoices and receipts instantly' },
-  { icon: Banknote, text: 'Collect and reconcile payments automatically' },
+  { icon: Users, text: 'Run your team and agency offices with role-based access' },
+  { icon: Banknote, text: 'Collect M-Pesa rent and reconcile payments automatically' },
+  { icon: Calculator, text: 'Built-in accounting, commission and landlord statements' },
   { icon: MessageSquare, text: 'Reach tenants by SMS, right from the app' },
 ];
 
@@ -21,11 +22,11 @@ const HeroSection: React.FC<HeroSectionProps> = ({ onGetStarted, onSignIn }) => 
       </div>
 
       <h1 className="text-4xl sm:text-5xl font-bold text-white mb-4 max-w-2xl leading-tight">
-        Property management, without the paperwork
+        Run every property, team and shilling in one place
       </h1>
       <p className="text-blue-100 text-lg max-w-xl mb-8">
-        Plot Yangu keeps your properties, tenants, invoices, and payments in
-        one simple dashboard — built for landlords and agents.
+        Plot Yangu brings properties, tenants, M-Pesa rent, team roles, agency
+        offices and accounting into one dashboard — built for landlords and agencies in Kenya.
       </p>
 
       <div className="inline-flex items-center gap-2 bg-white/15 backdrop-blur-lg border border-white/25 rounded-full px-5 py-2 mb-10">

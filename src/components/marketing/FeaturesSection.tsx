@@ -2,24 +2,32 @@
 import React from 'react';
 import {
   WifiOff,
-  RefreshCw,
   MessageSquare,
   Smartphone,
   FileText,
-  Palette,
   AlertTriangle,
   FileSpreadsheet,
+  Users,
+  Building2,
+  Calculator,
+  ReceiptText,
+  TrendingUp,
+  Eye,
   type LucideIcon,
 } from 'lucide-react';
 import { FEATURES } from './marketingContent';
 
 const ICONS: LucideIcon[] = [
+  Users,
+  Building2,
+  Calculator,
+  ReceiptText,
+  TrendingUp,
   WifiOff,
-  RefreshCw,
-  MessageSquare,
   Smartphone,
+  MessageSquare,
+  Eye,
   FileText,
-  Palette,
   AlertTriangle,
   FileSpreadsheet,
 ];
@@ -29,9 +37,9 @@ const FeaturesSection: React.FC = () => {
     <section id="features" className="py-20 px-4 sm:px-6 lg:px-8">
       <div className="max-w-6xl mx-auto">
         <div className="text-center mb-14">
-          <h2 className="text-3xl sm:text-4xl font-bold text-white mb-3">Everything a landlord needs</h2>
+          <h2 className="text-3xl sm:text-4xl font-bold text-white mb-3">Everything a landlord or agency needs</h2>
           <p className="text-blue-100/80 max-w-xl mx-auto">
-            Built for the way property management actually works in Kenya — offline-friendly, M-Pesa native.
+            Teams, agency offices and accounting on top of M-Pesa rent, built for how property management works in Kenya.
           </p>
         </div>
 

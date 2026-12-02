@@ -1,9 +1,9 @@
 # Plot Yangu
 
-> Plot Yangu is a property management app for landlords and property agents
-> in Kenya. It tracks properties, tenants, invoices, and M-Pesa payments in
-> one dashboard, works offline-first with local storage on the device, and
-> syncs across devices in the cloud on paid tiers.
+> Plot Yangu is a property management platform for landlords and agencies
+> in Kenya. It runs properties, tenants, invoices, M-Pesa payments, team roles,
+> agency offices and built-in accounting in one dashboard, works offline-first
+> with local storage on the device, and syncs across devices on paid tiers.
 
 Plot Yangu is built and operated by Samuhia (https://samuhia.co.ke), which also
 builds other Kenyan software products, including the school-management app
@@ -13,6 +13,16 @@ MyRegister. The web app is hosted at https://plot.samuhia.co.ke/.
 
 - Category: property management software (PropTech), for landlords and
   property agents.
+- Teams: owners invite managers, caretakers and accountants with role-based
+  access. Agencies on Professional and above run a Head Office with branch
+  offices, agents and office admins; Enterprise adds accountants; a Custom
+  plan covers larger agencies.
+- Accounting: rent counts when collected; agent commission is on rent
+  collected; collection costs come out of the agent's commission, never the
+  landlord's statement; one-click landlord statements, agent profit and loss,
+  approvals queue, audit log and CSV export.
+- Landlord Watch: read-only rent view for landlords of agent-managed
+  properties, on WhatsApp or the web.
 - Core features: multiple properties and units, tenant records, invoice
   generation (PDF), M-Pesa payment collection and reconciliation (via
   Paystack), automatic tenant notifications (SMS first, WhatsApp fallback
@@ -25,8 +35,8 @@ MyRegister. The web app is hosted at https://plot.samuhia.co.ke/.
 
 ## Pricing
 
-Plot Yangu has six plan tiers: Free Forever, Starter, Solo Property
-Enterprise, Business, Professional, and Enterprise. Tiers differ by number
+Plot Yangu has Free Forever, Solo Property Enterprise, Business,
+Professional and Enterprise plans, plus a Custom plan for large agencies. Tiers differ by number
 of properties/tenants allowed, whether cloud sync is included, invoice
 branding, and support level. Exact KES prices are not published as fixed
 numbers — they are shown in the app during sign-up and may change — so this

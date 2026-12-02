@@ -123,20 +123,24 @@ export const HOW_IT_WORKS: HowItWorksStep[] = [
     description: 'Set up each property and its units — everything is saved to this device first, so it works even with no signal.',
   },
   {
-    title: 'Add tenants',
-    description: 'Attach tenants to a unit, with their phone number for invoicing and notifications.',
+    title: 'Build your team',
+    description: 'Invite managers, caretakers and accountants, or set up a Head Office with branch offices and agents.',
   },
   {
-    title: 'Generate invoices',
-    description: 'Create and send invoices in a few taps, with a downloadable PDF for each one.',
+    title: 'Add tenants and invoice',
+    description: 'Attach tenants to units and generate PDF invoices in a few taps.',
   },
   {
     title: 'Collect payments via M-Pesa',
-    description: 'Tenants pay by M-Pesa; payments are reconciled against the right invoice automatically.',
+    description: 'Tenants pay by M-Pesa; payments reconcile against the right invoice and flow into your accounts.',
   },
   {
     title: 'Notify tenants automatically',
-    description: 'Invoice, payment, and overdue reminders go out by SMS, with WhatsApp used as a backup channel for tenants who\u2019ve opted in.',
+    description: 'Invoice, payment and overdue reminders go out by SMS, with WhatsApp as backup for tenants who’ve opted in.',
+  },
+  {
+    title: 'Close the month in one click',
+    description: 'Build the landlord statement from what was collected, check approvals, and see your profit and loss.',
   },
 ];
 
@@ -147,36 +151,52 @@ export interface MarketingFeature {
 
 export const FEATURES: MarketingFeature[] = [
   {
-    title: 'Offline-first',
-    description: 'Properties, tenants, and invoices are stored locally on your device, so you can keep working without an internet connection.',
+    title: 'Teams with roles',
+    description: 'Invite managers, caretakers and accountants. Each person sees only what their role allows, and every change is recorded in an audit log.',
   },
   {
-    title: 'Multi-device cloud sync',
-    description: 'On Solo and above, your data syncs across devices, so you and your team see the same numbers everywhere.',
+    title: 'Agency accounts',
+    description: 'Run a Head Office with branch offices, agents, office admins and accountants, each with their own dashboard (Professional and above).',
   },
   {
-    title: 'Automatic tenant notifications',
-    description: 'Invoice, payment, and overdue reminders are sent automatically by SMS, falling back to WhatsApp for tenants who\u2019ve given consent.',
+    title: 'Built-in accounting',
+    description: 'Rent counts when it is collected. Commission, collection costs and the landlord’s payout come from one engine that balances to the cent.',
+  },
+  {
+    title: 'One-click landlord statements',
+    description: 'Build a monthly statement from what was actually collected, then review, finalize and send it. Approvals and arrears are tracked beside it.',
+  },
+  {
+    title: 'Agent profit and loss',
+    description: 'See commission, agent fees, other income and expenses as net income, with CSV export for your accountant.',
+  },
+  {
+    title: 'Offline-first, online-first sync',
+    description: 'Work with no signal. Changes push at once when online, queue safely when not, and the newest change wins on every device.',
   },
   {
     title: 'M-Pesa payments',
-    description: 'Tenants pay by M-Pesa and payments reconcile against invoices automatically.',
+    description: 'Tenants pay by M-Pesa and payments reconcile against the right invoice automatically.',
   },
   {
-    title: 'Invoice generation',
-    description: 'Generate and share professional invoices as PDFs in a few taps.',
+    title: 'Automatic tenant notifications',
+    description: 'Invoice, payment and overdue reminders go out by SMS, falling back to WhatsApp for tenants who’ve given consent.',
   },
   {
-    title: 'Custom branding',
-    description: 'Business tier and up replace Plot Yangu branding with your own logo on invoices.',
+    title: 'Landlord Watch',
+    description: 'Landlords of agent-managed properties follow rent collected, pending and payable on WhatsApp or the web, read-only.',
+  },
+  {
+    title: 'Invoices and branding',
+    description: 'Professional PDF invoices with water and power readings, and your own logo on Business and above.',
   },
   {
     title: 'Arrears tracking',
-    description: 'See who\u2019s behind on rent at a glance, tier permitting.',
+    description: 'See who’s behind on rent at a glance, tier permitting.',
   },
   {
-    title: 'Reports & export',
-    description: 'Export your records to Excel or PDF for your own books or your accountant.',
+    title: 'Reports and export',
+    description: 'Export to Excel or PDF for your own books or your accountant.',
   },
 ];
 
@@ -189,27 +209,43 @@ export interface FaqItem {
 export const FAQS: FaqItem[] = [
   {
     question: 'What is Plot Yangu?',
-    answer: 'Plot Yangu is a property management app for landlords and property agents. It keeps properties, tenants, invoices, and payments in one dashboard, and works offline-first with local storage on your device.',
+    answer: 'Plot Yangu is a property management platform for landlords and agencies in Kenya. It keeps properties, tenants, invoices, payments, teams and accounting in one dashboard, and works offline-first with local storage on your device.',
   },
   {
-    question: 'Who\u2019s behind Plot Yangu?',
-    answer: 'Plot Yangu is built and operated by Samuhia, which also builds other Kenyan software products, including the school-management app MyRegister.',
+    question: 'Can my team use Plot Yangu together?',
+    answer: 'Yes. Owners invite managers and caretakers (up to 3 on Business, 10 on Professional), each with role-based access. Agencies on Professional and above add branch offices and agents, and Enterprise adds accountants.',
+  },
+  {
+    question: 'Does Plot Yangu do accounting?',
+    answer: 'Yes. Rent counts only when collected, agent commission is calculated on rent collected, agreed costs are deducted, and the landlord’s payout is shown. Landlord statements build in one click, and agents get a profit and loss, expenses, other income and CSV export.',
+  },
+  {
+    question: 'Who pays the M-Pesa and platform fees?',
+    answer: 'Collection costs on payments made through the platform come out of the agent’s commission. They never appear on the landlord’s statement.',
+  },
+  {
+    question: 'Who’s behind Plot Yangu?',
+    answer: 'Plot Yangu is built and operated by Samuhia, a Kenyan technology company that also builds Samuhia Payments, Samuhia Desk, MyChama and MyRegister.',
   },
   {
     question: 'Does Plot Yangu work offline?',
-    answer: 'Yes. Properties, tenants, and invoices are stored locally on your device first, so you can keep working without a connection. On Solo tier and above, your data also syncs to the cloud across your devices whenever you\u2019re back online.',
+    answer: 'Yes. Properties, tenants, and invoices are stored locally on your device first, so you can keep working without a connection. On Solo tier and above, changes sync to the cloud at once when online and queue safely when offline.',
   },
   {
     question: 'What does the free trial actually include?',
-    answer: 'New accounts get 3 months of Business tier free, with no card required to sign up \u2014 that includes multi-device cloud sync, your own logo on invoices, arrears tracking, and Excel/PDF export for the length of the trial.',
+    answer: 'New accounts get 3 months of Business tier free, with no card required to sign up — that includes multi-device cloud sync, your own logo on invoices, arrears tracking, a small team and Excel/PDF export for the length of the trial.',
   },
   {
     question: 'How does billing and payment work?',
-    answer: 'Subscriptions and SMS credit top-ups are paid by M-Pesa, processed through Paystack. You\u2019ll get an M-Pesa prompt on your phone to enter your PIN and confirm.',
+    answer: 'Subscriptions and SMS credit top-ups are paid by M-Pesa, processed through Paystack. You’ll get an M-Pesa prompt on your phone to enter your PIN and confirm.',
   },
   {
     question: 'Does Plot Yangu notify my tenants automatically?',
-    answer: 'Yes \u2014 new invoices, payment confirmations, and overdue reminders are sent automatically, by SMS first and WhatsApp as a fallback for tenants who\u2019ve opted in to WhatsApp messages.',
+    answer: 'Yes — new invoices, payment confirmations, and overdue reminders are sent automatically, by SMS first and WhatsApp as a fallback for tenants who’ve opted in to WhatsApp messages.',
+  },
+  {
+    question: 'What is Landlord Watch?',
+    answer: 'Landlord Watch lets a landlord whose property is managed by an agency follow rent collected, pending and payable on WhatsApp or the web. It is read-only, and tenant details stay hidden until unlocked with a one-time SMS code.',
   },
   {
     question: 'Is Plot Yangu available on mobile and desktop?',
