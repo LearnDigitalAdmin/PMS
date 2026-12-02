@@ -79,6 +79,8 @@ export const PERMISSION_TABLE: Record<string, GrantRow> = {
   'audit.view': { [O]: 'all', [M]: 'limited', [A]: 'office', [X]: 'read' },
   // financial audit entries (payments, reversals, accounting adjustments, staff pay). Manager's audit.view is 'limited' to non-financial.
   'audit.financial': { [O]: 'all', [A]: 'office', [X]: 'read' },
+  // Communications (one-way SMS from the HO credit pool; recipients are narrowed to the member's scope)
+  'comms.send': { [O]: 'all', [M]: 'all', [A]: 'office', [G]: 'scope' },
   // Integrations
   'desk.link': { [O]: 'all' },
   'compliance.use': { [O]: 'all', [M]: 'all', [A]: 'office', [X]: 'read' },

@@ -19,6 +19,7 @@ import {
   type DeskSmsWiring,
 } from './desk';
 import { firstName } from './dear';
+import { COMMS_SENDER_ID, COMMS_MAX_COMPOSED, COMMS_MAX_RECIPIENTS, COMMS_TYPES, COMMS_KINDS, composeComms, commsCredits, type CommsType, type CommsKind } from './comms';
 import { BUNDLE_SECRETS, bundleSecret } from './secretsBundle';
 
 // Initialize Firebase Admin SDK
@@ -381,6 +382,134 @@ export const sendPmsSms = onCall({
 
 
 
+
+// ============================================================================
+// sendCommsSms — Communications module (one-way SMS, sender ID SAMUHIA).
+// Any team member with comms rights messages tenants, landlords, caretakers, agents or any
+// number, one or many. Credits ALWAYS come from the HO (root account) pool; an office on a
+// monthly cap (offices/{id}.smsTokenPolicy) is held to it. dryRun:true prices the batch
+// live (nothing charged, nothing sent); a real send re-prices and reserves atomically, so
+// it either has the credits for EVERY message or sends nothing.
+// ============================================================================
+interface CommsRecipient { name?: string; phone: string; kind: CommsKind }
+interface CommsRequest { recipients: CommsRecipient[]; message: string; type: CommsType; dryRun?: boolean; requestId?: string }
+const COMMS_ROLES = new Set(["owner", "manager", "office_admin", "agent"]);
+
+export const sendCommsSms = onCall({
+  timeoutSeconds: 120,
+  memory: "256MiB",
+  region: "africa-south1",
+  cors: true,
+  secrets: BUNDLE_SECRETS,
+}, async (request: CallableRequest<CommsRequest>) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "You must be logged in to send SMS.");
+  const uid = request.auth.uid;
+  const tok = request.auth.token as Record<string, unknown>;
+  const rootId = String(tok.agentId || uid);
+  let role = String(tok.pmsRole || "owner");
+  let officeId = String(tok.officeId || "HO");
+  if (tok.role === "member") {   // team member: must be ACTIVE on this root; the member doc (not the token) decides role + office
+    let found = false;
+    for (const c of ["pms_staff", "pms_officers", "pms_agents"]) {
+      const m = (await db.collection(c).doc(uid).get()).data();
+      if (m && m.rootId === rootId && m.status === "active") { role = String(m.role || role); officeId = String(m.officeId || officeId); found = true; break; }
+    }
+    if (!found) throw new HttpsError("permission-denied", "You are not an active member of this account.");
+  }
+  if (!COMMS_ROLES.has(role)) throw new HttpsError("permission-denied", "Your role cannot send messages.");
+
+  const { recipients, message, type, dryRun, requestId } = request.data || ({} as CommsRequest);
+  if (!COMMS_TYPES.includes(type)) throw new HttpsError("invalid-argument", "Unknown message type.");
+  if (!Array.isArray(recipients) || recipients.length === 0) throw new HttpsError("invalid-argument", "At least one recipient is required.");
+  if (recipients.length > COMMS_MAX_RECIPIENTS) throw new HttpsError("invalid-argument", `Maximum ${COMMS_MAX_RECIPIENTS} recipients per send.`);
+  const bodyCheck = validateStrictSmsBody(message);
+  if (!bodyCheck.valid) throw new HttpsError("invalid-argument", bodyCheck.reason || "Invalid message.");
+  if (!dryRun && !/^[\w-]{8,64}$/.test(String(requestId || ""))) throw new HttpsError("invalid-argument", "requestId is required.");
+
+  const rootRef = db.collection("users").doc(rootId);
+  const rootSnap = await rootRef.get();
+  if (!rootSnap.exists) throw new HttpsError("not-found", "Account not found.");
+  const rd = rootSnap.data() || {};
+  const senderPhone = String(rd.phone || "");
+  const senderName = String(rd.company?.name || rd.name || "Property Manager");
+  const signature = senderPhone ? `${senderName}, ${senderPhone}` : senderName;
+
+  // Compose + validate every message (whole text, size-capped), dedupe numbers, skip bad numbers.
+  const composed: Array<{ r: CommsRecipient; mobile: string; text: string; credits: number }> = [];
+  const skipped: Array<{ name: string; reason: string }> = [];
+  const seen = new Set<string>();
+  for (const r of recipients) {
+    const kind: CommsKind = COMMS_KINDS.includes(r?.kind) ? r.kind : "other";
+    let mobile = "";
+    try { mobile = normalizeSmsPhone(r?.phone); } catch { mobile = ""; }
+    if (!/^254\d{9}$/.test(mobile)) { skipped.push({ name: String(r?.name || r?.phone || "?"), reason: "Invalid phone number" }); continue; }
+    if (seen.has(mobile)) { skipped.push({ name: String(r?.name || mobile), reason: "Duplicate number" }); continue; }
+    const { core, text } = composeComms({ name: r.name, kind, type, body: message, signature });
+    const check = validateStrictSmsBody(core);
+    if (!check.valid) throw new HttpsError("invalid-argument", check.reason || "Composed message is invalid.");
+    if (text.length > COMMS_MAX_COMPOSED) throw new HttpsError("invalid-argument", `Message too long: ${text.length} characters, maximum is ${COMMS_MAX_COMPOSED} including greeting, signature and links.`);
+    seen.add(mobile);
+    composed.push({ r: { ...r, kind }, mobile, text, credits: commsCredits(text) });
+  }
+  if (composed.length === 0) throw new HttpsError("invalid-argument", "No valid phone numbers among the recipients.");
+  const need = composed.reduce((s, c) => s + c.credits, 0);
+
+  const month = new Date().toISOString().slice(0, 7);
+  const officeRef = officeId !== "HO" ? rootRef.collection("offices").doc(officeId) : null;
+  const usageRef = officeRef ? officeRef.collection("smsUsage").doc(month) : null;
+  const capLeftOf = (o: FirebaseFirestore.DocumentSnapshot | null, u: FirebaseFirestore.DocumentSnapshot | null): number | null => {
+    const pol = o?.get("smsTokenPolicy");
+    return pol && typeof pol === "object" && Number.isFinite(pol.monthlyCap) ? Number(pol.monthlyCap) - Number(u?.get("used") || 0) : null;
+  };
+
+  if (dryRun) {
+    const [o, u] = await Promise.all([officeRef ? officeRef.get() : null, usageRef ? usageRef.get() : null]);
+    const available = Number(rd.tokens || 0);
+    const capLeft = capLeftOf(o, u);
+    return {
+      dryRun: true, ok: available >= need && (capLeft === null || capLeft >= need),
+      recipients: composed.length, skipped, tokensNeeded: need, available, capLeft,
+      longest: composed.reduce((m, c) => Math.max(m, c.text.length), 0), senderId: COMMS_SENDER_ID, signature,
+    };
+  }
+
+  const batchRef = rootRef.collection("commsBatches").doc(String(requestId));
+  await db.runTransaction(async (tx) => {
+    const [root, o, u, b] = await Promise.all([tx.get(rootRef), officeRef ? tx.get(officeRef) : null, usageRef ? tx.get(usageRef) : null, tx.get(batchRef)]);
+    if (b.exists) throw new HttpsError("already-exists", "This batch was already submitted.");
+    const available = Number(root.get("tokens") || 0);
+    if (available < need) throw new HttpsError("resource-exhausted", `Insufficient SMS credits. Required: ${need}, available: ${available}. Nothing was sent.`);
+    const capLeft = capLeftOf(o, u);
+    if (capLeft !== null && capLeft < need) throw new HttpsError("resource-exhausted", `Your office monthly SMS cap allows ${Math.max(0, capLeft)} more credits; this send needs ${need}. Nothing was sent.`);
+    tx.update(rootRef, { tokens: admin.firestore.FieldValue.increment(-need) });
+    if (usageRef) tx.set(usageRef, { used: admin.firestore.FieldValue.increment(need), month }, { merge: true });
+    tx.set(batchRef, { type, officeId, sentBy: uid, role, recipientCount: composed.length, tokensReserved: need, status: "sending", createdAt: admin.firestore.FieldValue.serverTimestamp() });
+  });
+
+  const results: Array<{ name: string; kind: CommsKind; success: boolean; error?: string }> = [];
+  let refund = 0;
+  for (let i = 0; i < composed.length; i += 10) {
+    const chunk = composed.slice(i, i + 10);
+    const out = await Promise.all(chunk.map((c) => sendHostPinnacleSms({ mobile: c.mobile, message: c.text, senderId: COMMS_SENDER_ID })));
+    out.forEach((res, j) => {
+      const c = chunk[j];
+      results.push({ name: String(c.r.name || c.mobile), kind: c.r.kind, success: res.success, error: res.error });
+      if (!res.success) refund += c.credits;
+    });
+  }
+  if (refund > 0) {
+    await rootRef.update({ tokens: admin.firestore.FieldValue.increment(refund) });
+    if (usageRef) await usageRef.set({ used: admin.firestore.FieldValue.increment(-refund), month }, { merge: true });
+  }
+  const sent = results.filter((r) => r.success).length;
+  await batchRef.update({ status: "done", sent, failed: results.length - sent, tokensCharged: need - refund, finishedAt: admin.firestore.FieldValue.serverTimestamp() });
+  await rootRef.collection("sms-sent-log").add({
+    propertyId: null, recipientCount: composed.length, tokensCharged: need - refund, successCount: sent, failCount: results.length - sent,
+    sentAt: admin.firestore.FieldValue.serverTimestamp(), via: "comms", commsType: type, sentBy: uid, officeId,
+  });
+  if (sent > 0) await rootRef.update({ smsSentTotal: admin.firestore.FieldValue.increment(sent) });
+  return { success: sent > 0, sent, failed: results.length - sent, skipped, tokensCharged: need - refund, results };
+});
 
 // ─── TRANSACTIONAL SMS TEMPLATES ─────────────────────────────────────────────
 // Plain-text, max 300 chars, no emoji.

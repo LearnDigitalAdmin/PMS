@@ -30,6 +30,7 @@ import ConflictBanner from './components/shell/ConflictBanner';
 import AccountantShell from './components/shell/AccountantShell';
 import RoleDashboard from './pages/dashboard/RoleDashboard';
 const TenantsPage = React.lazy(() => import('./pages/tenants/TenantsPage'));
+const Communications = React.lazy(() => import('./pages/communications/Communications'));
 const TenantDetail = React.lazy(() => import('./pages/tenants/TenantDetail'));
 const MoveOuts = React.lazy(() => import('./pages/tenants/MoveOuts'));
 const Offices = React.lazy(() => import('./pages/offices/Offices'));
@@ -699,6 +700,7 @@ const ShellRouter: React.FC = () => {
         <Route path="/properties" element={<Guard any={['property.view']}><Lazy><PropertiesWrapper /></Lazy></Guard>} />
         <Route path="/tenants" element={<Guard any={['tenant.view']}><Lazy><TenantsPage /></Lazy></Guard>} />
         <Route path="/tenants/:id" element={<Guard any={['tenant.view']}><Lazy><TenantDetail /></Lazy></Guard>} />
+        <Route path="/communications" element={<Guard any={['comms.send']}><Lazy><Communications /></Lazy></Guard>} />
         <Route path="/move-outs" element={<Guard any={['tenant.requestMoveOut', 'tenant.confirmMoveOut']}><Lazy><MoveOuts /></Lazy></Guard>} />
         <Route path="/invoices" element={<Guard any={['invoice.editUnpaid']}><Lazy><InvoicesWrapper /></Lazy></Guard>} />
         <Route path="/profile" element={<Guard any={['billing.manage']}><Lazy><ProfileWrapper /></Lazy></Guard>} />
