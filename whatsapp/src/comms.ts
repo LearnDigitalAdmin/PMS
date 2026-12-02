@@ -4,7 +4,7 @@ export const COMMS_SENDER_ID = "SAMUHIA";
 export const COMMS_CHARS_PER_CREDIT = 150;   // same rule as sendPmsSms: ceil(final message length / 150)
 export const COMMS_MAX_COMPOSED = 400;       // HostPinnacle limit for one message (SMS_CONFIG.MAX_LENGTH)
 export const COMMS_MAX_RECIPIENTS = 200;
-export const COMMS_BOT_LINK = "https://wa.me/254791286165"; // Plot Yangu WhatsApp bot (appended to tenant reminders)
+export const COMMS_BOT_LINK = "https://wa.me/254101716473"; // Plot Yangu WhatsApp bot (appended to tenant reminders)
 export const COMMS_CONTACT_LINK = "https://wa.me/254791286165"; // "contact us" for a custom sender ID
 
 export type CommsType = "reminder" | "notice" | "info" | "alert";
