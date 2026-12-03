@@ -83,8 +83,6 @@ export async function shareViaWhatsApp(
     const normalizedPhone = normalizeKenyanPhoneNumber(invoice.tenantPhone || '');
     const balanceDue = invoice.totalAmount - invoice.amountPaid;
     
-    // Get Samuhia message for footer
-    const cogvanaMsg = getRandomCogvanaMessage();
     
     const message = ` *RENT INVOICE - ${invoice.billingMonth.toUpperCase()}*
 
@@ -98,19 +96,7 @@ Please find attached your rental invoice for ${property.name}.
 ️ *Balance Due:* ${formatCurrency(balanceDue)}
  *Due Date:* ${invoice.dueDate ? formatDate(new Date(invoice.dueDate)) : 'N/A'}
 
-${balanceDue > 0 ? ' Please make payment as soon as possible.' : ' Thank you! This invoice is paid in full.'}
-
-━━━━━━━━━━━━━━━━━━━━━
-${cogvanaMsg.icon} *${cogvanaMsg.title}*
-_${cogvanaMsg.message}_
-
- ${cogvanaMsg.cta}
-${cogvanaMsg.category === 'tutors' || cogvanaMsg.category === 'creators' 
-  ? ' sales@samuhia.co.ke' 
-  : ' Available on Play Store'}
-━━━━━━━━━━━━━━━━━━━━━
-
-_Powered by Samuhia_`;
+${balanceDue > 0 ? ' Please make payment as soon as possible.' : ' Thank you! This invoice is paid in full.'}`;
 
     // Rest of the existing WhatsApp sharing logic...
     const deviceInfo = await Device.getInfo();
@@ -203,7 +189,6 @@ export async function shareViaEmail(
 function generateEnhancedEmailBody(invoice: InvoiceWithDetails, property: Property): string {
   const dueDate = invoice.dueDate ? formatDate(new Date(invoice.dueDate)) : 'N/A';
   const balanceDue = invoice.totalAmount - invoice.amountPaid;
-  const cogvanaMsg = getRandomCogvanaMessage('skills'); // Prefer skills messages for email
 
   return `Dear ${invoice.tenantName},
 
@@ -230,17 +215,7 @@ Should you have any questions regarding this invoice, please don't hesitate to c
 
 Best regards,
 Property Management Team
-
-═══════════════════════════════════════════════
-${cogvanaMsg.icon} ${cogvanaMsg.title}
-${cogvanaMsg.message}
-
-${cogvanaMsg.cta} - ${cogvanaMsg.category === 'tutors' || cogvanaMsg.category === 'creators' 
-  ? 'Contact: sales@samuhia.co.ke | samuhia.co.ke' 
-  : 'Download on Play Store | samuhia.co.ke'}
-
-Empowering Education Across East Africa
-═══════════════════════════════════════════════`;
+`;
 }
 
 // Enhanced payment reminder with Samuhia integration

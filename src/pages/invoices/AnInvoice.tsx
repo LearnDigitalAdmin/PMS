@@ -17,6 +17,7 @@ import {
 import { database, type InvoiceWithDetails, type Payment, type Property } from '../../services/database/Database';
 import { generateInvoicePDF, sharePDF, generatePDFFilename } from '../../services/pdf/PDFService';
 import { shareInvoiceSummary, shareViaWhatsApp, shareViaEmail } from '../../services/sharing/ShareService';
+import ReceiptButton from '../../components/ui/ReceiptButton';
 import { invoiceStatus, invoiceBalance, INVOICE_STATUS_LABEL } from '../../utils/InvoiceStatus';
 
 interface AnInvoiceProps {
@@ -578,7 +579,10 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
                           <p className="text-xs text-ink-subtle mt-1">{payment.notes}</p>
                         )}
                       </div>
-                      <CheckCircle className="w-5 h-5 text-green-500" />
+                      <div className="flex items-center gap-1">
+                        {property && <ReceiptButton payment={payment} invoice={invoice} property={property} user={user} company={companyInfo} />}
+                        <CheckCircle className="w-5 h-5 text-green-500" />
+                      </div>
                     </div>
                   ))}
                 </div>

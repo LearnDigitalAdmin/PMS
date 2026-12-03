@@ -1,0 +1,118 @@
+// receipts.ts - payment receipts rendered online (Puppeteer + Chromium), signed, and publicly verifiable.
+//   generatePaymentReceipt  (callable)  -> returns the receipt PDF as base64
+//   verifyReceipt           (public GET) -> human-readable verification page for a code
+import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import chromium from '@sparticuz/chromium';
+import puppeteer from 'puppeteer-core';
+import QRCode from 'qrcode';
+import { BUNDLE_SECRETS, bundleSecret } from '../secretsBundle';
+import { codeFor, esc, isCode, maskName, safeEqual, sha256, sign, type ReceiptFacts } from './receiptCore';
+import { receiptHtml, type ReceiptBrand } from './receiptHtml';
+
+const SIGNING_KEY = bundleSecret('RECEIPT_SIGNING_KEY'); // add this key to the app-secrets-bundle JSON
+const VERIFY_URL = process.env.RECEIPT_VERIFY_URL || 'https://europe-west1-plot-9fd6e.cloudfunctions.net/verifyReceipt';
+const WHITE_LABEL_TIERS = ['pro', 'business', 'enterprise'];
+const PLOT_YANGU_BRAND: ReceiptBrand = { displayName: 'PLOT YANGU', accent: '#7A3E8E', address: 'Naivasha, Nakuru, Kenya', phone: '+254 791 286 165', email: 'info@samuhia.co.ke' };
+
+const str = (v: unknown, max: number): string => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
+const money = (n: unknown): string => {
+  const x = Number(n); if (!Number.isFinite(x) || x < 0 || x > 1e10) throw new HttpsError('invalid-argument', 'Invalid amount');
+  return x.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
+const fmtDate = (iso: string): string => new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Nairobi' });
+
+const period = (ym: string): string => { const [y, m] = ym.split('-').map(Number); return y && m ? new Date(Date.UTC(y, m - 1, 1)).toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : ym; };
+
+function cleanBrand(raw: any, whiteLabel: boolean): ReceiptBrand {
+  if (!whiteLabel || !raw) return PLOT_YANGU_BRAND;
+  const logo = typeof raw.logo === 'string' && raw.logo.startsWith('data:image/png;base64,') && raw.logo.length < 600_000 &&
+    Buffer.from(raw.logo.slice(22, 34), 'base64').subarray(0, 4).toString('hex') === '89504e47' ? raw.logo : undefined; // PNG magic bytes
+  return {
+    displayName: str(raw.displayName, 80) || PLOT_YANGU_BRAND.displayName,
+    officeName: str(raw.officeName, 80), address: str(raw.address, 160), phone: str(raw.phone, 40), email: str(raw.email, 80),
+    website: str(raw.website, 80), taxPin: str(raw.taxPin, 30), regNo: str(raw.regNo, 30), footerNote: str(raw.footerNote, 160),
+    accent: /^#[0-9a-f]{6}$/i.test(raw.accent) ? raw.accent : PLOT_YANGU_BRAND.accent, logo,
+  };
+}
+
+export async function htmlToPdf(html: string): Promise<Buffer> {
+  const browser = await puppeteer.launch({ args: chromium.args, executablePath: await chromium.executablePath(), headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setJavaScriptEnabled(false);
+    await page.setRequestInterception(true);
+    page.on('request', (rq) => (/^(data:|about:)/.test(rq.url()) ? rq.continue() : rq.abort())); // no network, no SSRF
+    await page.setContent(html, { waitUntil: 'load' });
+    return Buffer.from(await page.pdf({ format: 'A4', printBackground: true, preferCSSPageSize: true, pageRanges: '1' }));
+  } finally { await browser.close(); }
+}
+
+export const generatePaymentReceipt = onCall({
+  region: 'africa-south1', memory: '2GiB', timeoutSeconds: 90, concurrency: 1, maxInstances: 10, secrets: BUNDLE_SECRETS,
+}, async (req) => {
+  const uid = req.auth?.uid; if (!uid) throw new HttpsError('unauthenticated', 'Sign in required');
+  const d = req.data || {};
+  const key = SIGNING_KEY.value(); if (!key) throw new HttpsError('failed-precondition', 'Receipt signing is not configured');
+  const db = getFirestore();
+
+  const tier = String((await db.collection('users').doc(uid).get()).data()?.tier || 'free');
+  const brand = cleanBrand(d.brand, WHITE_LABEL_TIERS.includes(tier));
+
+  const paidAtIso = new Date(str(d.paidAt, 40)); if (isNaN(paidAtIso.getTime())) throw new HttpsError('invalid-argument', 'Invalid payment date');
+  const facts: ReceiptFacts = {
+    v: 1, issuerUid: uid, paymentId: str(d.paymentId, 60), invoiceNumber: str(d.invoiceNumber, 60),
+    amount: Number(d.amount).toFixed(2), currency: str(d.currency, 4) || 'KES', paidAt: paidAtIso.toISOString(),
+    payerName: str(d.payerName, 80), propertyName: str(d.propertyName, 80), method: str(d.method, 40), reference: str(d.reference, 60),
+  };
+  if (!facts.paymentId || !facts.invoiceNumber || !facts.payerName || !(Number(d.amount) > 0)) throw new HttpsError('invalid-argument', 'Missing receipt fields');
+
+  const code = codeFor(key, facts), signature = sign(key, facts);
+  const ref = db.collection('receiptRegistry').doc(code);
+  const snap = await ref.get();
+  if (snap.exists && snap.data()?.revoked) throw new HttpsError('failed-precondition', 'This receipt has been revoked');
+  const issuedAt: Date = snap.exists ? snap.data()!.issuedAt.toDate() : new Date();
+
+  const qrSvg = await QRCode.toString(`${VERIFY_URL}?c=${code}`, { type: 'svg', margin: 0, errorCorrectionLevel: 'M', color: { dark: '#17191f', light: '#ffffff' } });
+  const html = receiptHtml({
+    code, qrSvg, verifyHost: VERIFY_URL.replace(/^https?:\/\//, ''), issuedAt: fmtDate(issuedAt.toISOString()),
+    amount: money(d.amount), currency: facts.currency, paidAt: fmtDate(facts.paidAt), method: facts.method, reference: facts.reference,
+    payerName: facts.payerName, propertyName: facts.propertyName, unit: str(d.unit, 30), invoiceNumber: facts.invoiceNumber,
+    billingMonth: period(str(d.billingMonth, 20)), invoiceTotal: money(d.invoiceTotal), paidToDate: money(d.invoicePaidToDate),
+    balance: money(Math.max(Number(d.invoiceTotal) - Number(d.invoicePaidToDate), 0)), note: str(d.note, 140), brand,
+  });
+  const pdf = await htmlToPdf(html);
+
+  if (!snap.exists) {
+    await ref.create({ facts, signature, pdfSha256: sha256(pdf), issuerUid: uid, issuerName: brand.displayName, issuedAt: FieldValue.serverTimestamp(), revoked: false });
+  }
+  return { code, filename: `Receipt_${code}.pdf`, pdfBase64: pdf.toString('base64') };
+});
+
+const page = (title: string, body: string, ok: boolean) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
+<style>body{font-family:Arial,sans-serif;background:#f4f5f7;margin:0;padding:24px;color:#17191f}.c{max-width:460px;margin:8vh auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 2px 14px #0001}
+h1{font-size:20px;margin:0 0 6px;color:${ok ? '#15803d' : '#b91c1c'}}.r{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #eee;font-size:14px}.r span{color:#6b7280}p{color:#6b7280;font-size:12px;line-height:1.5}
+input{width:100%;padding:11px;border:1px solid #ccc;border-radius:8px;font-size:15px;box-sizing:border-box;margin:8px 0}button{padding:11px 16px;border:0;border-radius:8px;background:#7A3E8E;color:#fff;font-size:15px}</style></head><body><div class="c">${body}</div></body></html>`;
+
+export const verifyReceipt = onRequest({
+  region: 'europe-west1', memory: '256MiB', timeoutSeconds: 15, invoker: 'public', secrets: BUNDLE_SECRETS,
+}, async (req, res) => {
+  res.set('X-Robots-Tag', 'noindex, nofollow').set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+  const code = str(req.query.c || req.path.replace(/^\//, ''), 30).toUpperCase();
+  if (!code) { res.type('html').send(page('Verify receipt', `<h1 style="color:#17191f">Verify a receipt</h1><p>Enter the code printed on the receipt.</p><form method="get"><input name="c" placeholder="PYR-XXXX-XXXX-XXXX" autocomplete="off"><button>Verify</button></form>`, true)); return; }
+  const fail = (m: string) => res.status(404).type('html').send(page('Not verified', `<h1>Not verified</h1><p>${esc(m)}</p>`, false));
+  if (!isCode(code)) { fail('That code is not in the right format.'); return; }
+  const snap = await getFirestore().collection('receiptRegistry').doc(code).get();
+  if (!snap.exists) { fail('No receipt with this code was issued. Treat the document as unverified.'); return; }
+  const r = snap.data()!, f = r.facts as ReceiptFacts;
+  const intact = safeEqual(sign(SIGNING_KEY.value(), f), String(r.signature)) && codeFor(SIGNING_KEY.value(), f) === code;
+  if (!intact) { fail('This record failed its integrity check.'); return; }
+  if (r.revoked) { fail('This receipt was revoked by the issuer.'); return; }
+  const row = (k: string, v: string) => `<div class="r"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
+  res.type('html').send(page('Receipt verified', `<h1>&#10003; Genuine receipt</h1><p>Compare every line below with your receipt. If any differs, it has been altered.</p>
+${row('Code', code)}${row('Amount', `${f.currency} ${Number(f.amount).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`)}${row('Paid on', fmtDate(f.paidAt))}
+${row('Received from', maskName(f.payerName))}${row('Property', f.propertyName)}${row('Invoice', f.invoiceNumber)}${row('Method', f.method || '-')}${row('Issued by', String(r.issuerName || ''))}
+${row('Issued on', fmtDate(r.issuedAt.toDate().toISOString()))}`, true));
+});
+
+

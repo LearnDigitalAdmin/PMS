@@ -3474,3 +3474,4 @@ const deskSmsWiring: DeskSmsWiring = {
 export const deskdelegate = createDeskdelegate(deskSmsWiring);
 export const jobRunDeskSmsSchedules = createDeskScheduleRunner(deskSmsWiring);
 export { pmsAssignLandlordCode, addSupportAgent, removeSupportAgent, listSupportAgents, createDeskRequest, listDeskRequests } from './desk';
+export { generatePaymentReceipt, verifyReceipt } from "./receipts/receipts";

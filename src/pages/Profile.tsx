@@ -7,6 +7,7 @@ import { useAuth } from '../components/auh/AuthWrapper';
 import PricingModal from '../components/ui/PricingPage';
 import TrialStatsBanner from '../components/ui/TrialStatsBanner';
 import PaymentInstructionsSettings from '../components/settings/PaymentInstructionsSettings';
+import BrandingSettings from '../components/settings/BrandingSettings';
 
 // Auto-rotating marketing messages
 const marketingMessages = [
@@ -191,6 +192,7 @@ const Profile: React.FC = () => {
         <div>
         {/* Global Payment Instructions Settings */}
         <PaymentInstructionsSettings />
+        <BrandingSettings user={user} />
 
         {/* Company Branding Section */}
         <div className="ui-card p-6 mb-6">
