@@ -1,0 +1,30 @@
+diff --git a/src/hooks/useSmsTokens.ts b/src/hooks/useSmsTokens.ts
+index 058ab99..92c4c77 100644
+--- a/src/hooks/useSmsTokens.ts
++++ b/src/hooks/useSmsTokens.ts
+@@ -12,6 +12,7 @@ interface Snap { tokens: number | null; loading: boolean }
+ interface Entry { snap: Snap; serverSeen: boolean; subs: Set<() => void>; unsub?: () => void }
+ const entries = new Map<string, Entry>();
+ const NONE: Snap = { tokens: null, loading: false };
++const LOADING: Snap = { tokens: null, loading: true };
+ 
+ function apply(e: Entry, tokens: number | null, fromCache: boolean) {
+   if (fromCache && e.serverSeen) return;
+@@ -23,7 +24,7 @@ function apply(e: Entry, tokens: number | null, fromCache: boolean) {
+ 
+ function subscribeTo(id: string, cb: () => void): () => void {
+   let e = entries.get(id);
+-  if (!e) { e = { snap: { tokens: null, loading: true }, serverSeen: false, subs: new Set() }; entries.set(id, e); }
++  if (!e) { e = { snap: LOADING, serverSeen: false, subs: new Set() }; entries.set(id, e); }
+   e.subs.add(cb);
+   if (!e.unsub) {
+     const entry = e;
+@@ -57,7 +58,7 @@ export function useSmsTokens(userId: number | string | undefined) {
+   const id = userId ? String(userId) : '';
+   const snap = useSyncExternalStore(
+     (cb) => (id ? subscribeTo(id, cb) : () => {}),
+-    () => (id ? entries.get(id)?.snap ?? { tokens: null, loading: true } : NONE),
++    () => (id ? entries.get(id)?.snap ?? LOADING : NONE),
+     () => NONE,
+   );
+   return snap;
