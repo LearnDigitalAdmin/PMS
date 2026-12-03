@@ -716,6 +716,7 @@ cleanup(userId?: number): void {
   private async syncPropertyDoc(userId: number, docSnap: any): Promise<boolean> {
     const data = docSnap.data();
     if (!data?.localId) return false;
+    if (data.deleted === true) { await this.applyCloudDelete('properties', Number(data.localId)); return false; }
 
     const unclaimed = this.isUnclaimedDeskDoc(data);
     if (unclaimed) {
@@ -735,6 +736,7 @@ cleanup(userId?: number): void {
   private async syncTenantDoc(docSnap: any): Promise<boolean> {
     const data = docSnap.data();
     if (!data?.localId || !data?.propertyId) return false;
+    if (data.deleted === true) { await this.applyCloudDelete('tenants', Number(data.localId)); return false; }
 
     const unclaimed = this.isUnclaimedDeskDoc(data);
     if (unclaimed) {
@@ -754,6 +756,7 @@ cleanup(userId?: number): void {
   private async syncInvoiceDoc(userId: number, docSnap: any): Promise<boolean> {
     const data = docSnap.data();
     if (!data?.localId || !data?.tenantId || !data?.propertyId) return false;
+    if (data.deleted === true) { await this.applyCloudDelete('invoices', Number(data.localId)); return false; }
 
     const unclaimed = this.isUnclaimedDeskDoc(data);
     if (unclaimed) {
@@ -1401,6 +1404,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
           ...stamp,
           ...(ownerId ? { ownerId } : {}),
           ...(ownerPhone ? { ownerPhone } : {}),
+          deleted: false,
           userId,
           localId: property.id,
           lastSyncTime: serverTimestamp(),
@@ -1474,6 +1478,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
             ...tenantStamp,
             ...tenantExtra,
             ...(property.ownerId ? { ownerId: property.ownerId } : {}),
+            deleted: false,
             userId,
             propertyId: tenant.propertyId,
             localId: tenant.id,
@@ -1619,6 +1624,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
                 ...(existing.exists() ? existing.data() : {}),
                 ...invoice,
                 ...(property.ownerId ? { ownerId: property.ownerId } : {}),
+                deleted: false,
                 userId,
                 tenantId: invoice.tenantId,
                 propertyId: property.id,
@@ -2068,6 +2074,60 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
     const batchManager = new SafeBatchManager();
     await this.uploadFinance(userId, batchManager, kind, uid);
     await batchManager.commitAll();
+  }
+
+  /**
+   * Cloud side of a delete. Tenants, invoices and properties are FLAGGED (deleted: true), never removed, so the data stays
+   * recoverable and every device's pull removes its local copy. Units have no history worth keeping and are removed.
+   */
+  async pushDelete(userId: number, p: { tenantIds?: number[]; invoiceIds?: number[]; unitIds?: number[]; propertyId?: number; tenantId?: number; invoiceId?: number; unitId?: number }): Promise<void> {
+    const user = await database.getUserById(userId);
+    if (!this.hasCloudStorage(user)) return;
+    if (!navigator.onLine) throw new Error('offline');
+    const now = new Date().toISOString();
+    const batchManager = new SafeBatchManager();
+    const flag = async (coll: 'tenants' | 'invoices' | 'properties', id: number) => {
+      const ref = doc(db, 'users', userId.toString(), coll, String(id));
+      if (!(await getDoc(ref)).exists()) return;   // never synced: nothing in the cloud to flag
+      batchManager.addOperation((batch) => {
+        batch.set(ref, { deleted: true, deletedAt: now, updatedAt: now, lastSyncTime: serverTimestamp() }, { merge: true });
+      }, `${coll} ${id}`, 'UPDATE');
+    };
+    const tenants = [...(p.tenantIds ?? []), ...(p.tenantId ? [p.tenantId] : [])];
+    const invoices = [...(p.invoiceIds ?? []), ...(p.invoiceId ? [p.invoiceId] : [])];
+    await Promise.all([
+      ...tenants.map((id) => flag('tenants', id)),
+      ...invoices.map((id) => flag('invoices', id)),
+    ]);
+    const units = [...(p.unitIds ?? []), ...(p.unitId ? [p.unitId] : [])];
+    for (const id of units) {
+      const propertyId = Math.floor(id / 1000);
+      const ref = doc(db, 'users', userId.toString(), 'properties', String(propertyId), 'units', String(id));
+      batchManager.addOperation((batch) => { batch.delete(ref); }, `unit ${id}`, 'DELETE');
+    }
+    if (p.propertyId) await flag('properties', p.propertyId);
+    await batchManager.commitAll();
+  }
+
+  /** Pull side of a delete: another device flagged it, so drop the local copy. */
+  private async applyCloudDelete(table: 'tenants' | 'invoices' | 'properties', id: number): Promise<void> {
+    try {
+      const run = (sql: string, v: unknown[]) => database.db!.run(sql, v);
+      if (table === 'invoices') await run('DELETE FROM invoices WHERE id = ?', [id]);
+      else if (table === 'tenants') {
+        const r = await database.db!.query('SELECT unit_id FROM tenants WHERE id = ?', [id]);
+        const unitId = r.values?.[0]?.unit_id;
+        await run('DELETE FROM tenants WHERE id = ?', [id]);
+        if (unitId != null) await run(`UPDATE units SET status = 'vacant', is_occupied = 0 WHERE id = ? AND status = 'occupied'`, [unitId]);
+      } else {
+        await run('DELETE FROM invoices WHERE property_id = ?', [id]);
+        await run('DELETE FROM tenants WHERE property_id = ?', [id]);
+        await run('DELETE FROM units WHERE property_id = ?', [id]);
+        await run('DELETE FROM properties WHERE id = ?', [id]);
+      }
+    } catch (error) {
+      console.warn(`⚠️ Could not apply cloud delete for ${table} ${id}:`, error);
+    }
   }
 
   private financeSpec(kind: 'expense' | 'income') {

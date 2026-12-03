@@ -26,7 +26,7 @@ export interface SyncSnapshot {
 }
 
 export interface OutboxEntry {
-  kind: 'live' | 'transcript' | 'expense' | 'income';
+  kind: 'live' | 'transcript' | 'expense' | 'income' | 'delete';
   key: string;
   propertyId?: number | null;
   payload?: Record<string, unknown>;
@@ -174,12 +174,19 @@ class SyncCoordinator {
     let failures = 0;
     let lastError: string | null = null;
 
-    if (rows.length > COLLAPSE_ABOVE) {
-      // A big backlog (a long offline spell): one full upload covers every entry in it.
+    // Deletes are never covered by a full upload (it only writes what exists), so they always run on their own.
+    const deletes = rows.filter((r: any) => r.kind === 'delete');
+    const rest = rows.filter((r: any) => r.kind !== 'delete');
+    if (rest.length > COLLAPSE_ABOVE) {
+      // A big backlog (a long offline spell): one full upload covers every non-delete entry in it.
       try {
+        for (const d of deletes) {
+          await this.execute(userId, d);
+          await database.db.run('DELETE FROM sync_outbox WHERE id = ? AND rev = ?', [d.id, d.rev]);
+        }
         await firebaseSyncService.performSafeUploadSync(userId, 'manual');
-        const maxId = Math.max(...rows.map((r: any) => Number(r.id)));
-        await database.db.run('DELETE FROM sync_outbox WHERE id <= ?', [maxId]);
+        const maxId = Math.max(...rest.map((r: any) => Number(r.id)));
+        await database.db.run("DELETE FROM sync_outbox WHERE id <= ? AND kind <> 'delete'", [maxId]);
         this.emit({ state: 'idle', lastSyncedAt: new Date().toISOString(), lastError: null });
         await this.refreshPending();
         return;
@@ -217,6 +224,7 @@ class SyncCoordinator {
       case 'transcript': await firebaseSyncService.pushTranscript(userId, Number(row.property_id), String(payload.month)); return;
       case 'expense': await firebaseSyncService.pushFinance(userId, 'expense', row.key === '*' ? undefined : String(row.key)); return;
       case 'income': await firebaseSyncService.pushFinance(userId, 'income', row.key === '*' ? undefined : String(row.key)); return;
+      case 'delete': await firebaseSyncService.pushDelete(userId, payload); return;
       default: return;   // an unknown kind from a newer build: drop it rather than retry forever
     }
   }

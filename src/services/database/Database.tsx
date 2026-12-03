@@ -10,9 +10,8 @@ import { invoiceKeyHash } from '../multiuser/fingerprint';
 import { newUid } from '../multiuser/audit.logic';
 import { writeAudit } from '../multiuser/audit';
 //import SQLiteConnectionManager from './Initializer';SQLiteDBConnection, t
-import { db, USER_LIMITS, type UserTier, type UserType } from './FirebaseSync';
+import { USER_LIMITS, type UserTier, type UserType } from './FirebaseSync';
 import { syncCoordinator } from '../sync/SyncCoordinator';
-import { deleteDoc, doc } from 'firebase/firestore';
 import { tables } from './Tables';
 import { checkSafaricomPhone } from '../../utils/safaricom';
 import {
@@ -427,7 +426,6 @@ export class DatabaseManager {
   //public db: SQLiteDBConnection | null = null;
   public db: UniversalSQLiteConnection | null = null;
   private readonly DB_NAME = 'Plot';
-  private fireDB = db;
   // 2. FIX: Add missing USER_LIMITS constant
 USER_LIMITS: any = USER_LIMITS;
 
@@ -650,6 +648,7 @@ async createUnit(unit: UnitInput): Promise<Unit> {
   ]);
 
   await this.stampRow('units', id, unit.propertyId);
+  this.liveSync(unit.propertyId, { unitIds: [id] });
   const createdUnit = await this.getUnitById(id);
   if (!createdUnit) {
     throw new Error('Failed to retrieve created unit');
@@ -796,6 +795,7 @@ async updateUnit(id: number, unit: Partial<UnitInput>): Promise<void> {
   
   const query = `UPDATE units SET ${fields.join(', ')} WHERE id = ?`;
   await this.db!.run(query, values);
+  this.liveSync(existingUnit.propertyId, { unitIds: [id] });
 }
 
 // 6. FIX: Secure deleteUnit with validation
@@ -815,6 +815,7 @@ async deleteUnit(id: number): Promise<void> {
   }
   
   await this.db!.run('DELETE FROM units WHERE id = ?', [id]);
+  await this.queueDelete(property.userId, `units:${id}`, unit.propertyId, { unitId: id });
 }
 
 /** Units a new tenant can be given: vacant and not already leased. In edit mode the tenant's own unit stays selectable. */
@@ -1901,16 +1902,17 @@ async deleteInvoice(id: number, userId: number): Promise<void> {
     throw new Error('Cannot delete invoice for restricted tenant/property. Upgrade your plan to access.');
   }
   
-  // Delete from SQLite first
   await this.db!.run('DELETE FROM invoices WHERE id = ?', [id]);
-  
-  // Delete from Firestore
+  // The cloud copy is FLAGGED deleted (not removed), through the outbox so a failed push is retried.
+  await this.queueDelete(userId, `invoices:${id}`, invoice.propertyId, { invoiceId: id });
+}
+
+/** Queue the cloud side of a delete (flag, not remove). Persisted in the outbox before returning, so it survives a closed app. */
+private async queueDelete(userId: number, key: string, propertyId: number | null, payload: Record<string, unknown>): Promise<void> {
   try {
-    const docRef = doc(this.fireDB, 'users', userId.toString(), 'invoices', id.toString());
-    await deleteDoc(docRef);
+    await syncCoordinator.submit(userId, { kind: 'delete', key, propertyId, payload });
   } catch (error) {
-    console.error('Error deleting invoice from Firestore:', error);
-    // Consider whether to rollback SQLite deletion or continue
+    console.warn('Cloud delete could not be queued:', error);
   }
 }
 
@@ -1942,14 +1944,7 @@ async deleteTenant(id: number, userId: number): Promise<void> {
     this.liveSync(tenant.propertyId, { unitIds: [tenant.unitId] });
   }
   
-  // Delete from Firestore
-  try {
-    const docRef = doc(this.fireDB, 'users', userId.toString(), 'tenants', id.toString());
-    await deleteDoc(docRef);
-  } catch (error) {
-    console.error('Error deleting tenant from Firestore:', error);
-    // Consider whether to rollback SQLite deletion or continue
-  }
+  await this.queueDelete(userId, `tenants:${id}`, tenant.propertyId, { tenantId: id });
 }
 
 async deleteProperty(id: number, userId: number): Promise<void> {
@@ -1983,40 +1978,12 @@ async deleteProperty(id: number, userId: number): Promise<void> {
   await this.db!.run('DELETE FROM units WHERE property_id = ?', [id]);
   await this.db!.run('DELETE FROM properties WHERE id = ? AND is_restricted = 0', [id]);
   
-  // Delete from Firestore
-  try {
-    // Delete property
-    const propertyDocRef = doc(this.fireDB, 'users', userId.toString(), 'properties', id.toString());
-    await deleteDoc(propertyDocRef);
-    
-    // Delete associated tenants from Firestore
-    if (associatedTenants.values) {
-      for (const tenant of associatedTenants.values) {
-        const tenantDocRef = doc(this.fireDB, 'users', userId.toString(), 'tenants', tenant.id.toString());
-        await deleteDoc(tenantDocRef);
-      }
-    }
-    
-    // Delete associated invoices from Firestore
-    if (associatedInvoices.values) {
-      for (const invoice of associatedInvoices.values) {
-        const invoiceDocRef = doc(this.fireDB, 'users', userId.toString(), 'invoices', invoice.id.toString());
-        await deleteDoc(invoiceDocRef);
-      }
-    }
-
-    // Delete the property's units from Firestore
-    if (associatedUnits.values) {
-      for (const unit of associatedUnits.values) {
-        const unitDocRef = doc(this.fireDB, 'users', userId.toString(), 'properties', id.toString(), 'units', unit.id.toString());
-        await deleteDoc(unitDocRef);
-      }
-    }
-    
-  } catch (error) {
-    console.error('Error deleting property and associations from Firestore:', error);
-    // Consider whether to rollback SQLite deletions or continue
-  }
+  await this.queueDelete(userId, `properties:${id}`, id, {
+    propertyId: id,
+    tenantIds: (associatedTenants.values ?? []).map((r: any) => Number(r.id)),
+    invoiceIds: (associatedInvoices.values ?? []).map((r: any) => Number(r.id)),
+    unitIds: (associatedUnits.values ?? []).map((r: any) => Number(r.id)),
+  });
 }
 
 async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
