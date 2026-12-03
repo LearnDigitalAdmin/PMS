@@ -11,7 +11,7 @@ import { codeFor, esc, isCode, maskName, safeEqual, sha256, sign, type ReceiptFa
 import { receiptHtml, type ReceiptBrand } from './receiptHtml';
 
 const SIGNING_KEY = bundleSecret('RECEIPT_SIGNING_KEY'); // add this key to the app-secrets-bundle JSON
-const VERIFY_URL = process.env.RECEIPT_VERIFY_URL || 'https://europe-west1-plot-9fd6e.cloudfunctions.net/verifyReceipt';
+const VERIFY_URL = process.env.RECEIPT_VERIFY_URL || 'https://plot-check.samuhia.co.ke';
 const WHITE_LABEL_TIERS = ['pro', 'business', 'enterprise'];
 const PLOT_YANGU_BRAND: ReceiptBrand = { displayName: 'PLOT YANGU', accent: '#7A3E8E', address: 'Naivasha, Nakuru, Kenya', phone: '+254 791 286 165', email: 'info@samuhia.co.ke' };
 
