@@ -4,7 +4,7 @@
 import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import chromium from '@sparticuz/chromium';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type Browser } from 'puppeteer-core';
 import QRCode from 'qrcode';
 import { BUNDLE_SECRETS, bundleSecret } from '../secretsBundle';
 import { codeFor, esc, isCode, maskName, safeEqual, sha256, sign, type ReceiptFacts } from './receiptCore';
@@ -36,16 +36,23 @@ function cleanBrand(raw: any, whiteLabel: boolean): ReceiptBrand {
   };
 }
 
+// One Chromium per warm instance, reused across receipts (the worker runs one at a time): no ~2s launch per receipt.
+let browserP: Promise<Browser> | null = null;
+async function getBrowser(): Promise<Browser> {
+  if (browserP) { const b = await browserP.catch(() => null); if (b?.connected) return b; browserP = null; }
+  browserP = (async () => puppeteer.launch({ args: chromium.args, executablePath: await chromium.executablePath(), headless: true }))();
+  return browserP;
+}
+
 export async function htmlToPdf(html: string): Promise<Buffer> {
-  const browser = await puppeteer.launch({ args: chromium.args, executablePath: await chromium.executablePath(), headless: true });
+  const page = await (await getBrowser()).newPage();
   try {
-    const page = await browser.newPage();
     await page.setJavaScriptEnabled(false);
     await page.setRequestInterception(true);
     page.on('request', (rq) => (/^(data:|about:)/.test(rq.url()) ? rq.continue() : rq.abort())); // no network, no SSRF
     await page.setContent(html, { waitUntil: 'load' });
     return Buffer.from(await page.pdf({ format: 'A4', printBackground: true, preferCSSPageSize: true, pageRanges: '1' }));
-  } finally { await browser.close(); }
+  } finally { await page.close().catch(() => undefined); }
 }
 
 /** Signs, registers and renders one receipt. Shared by the app callable and the server-side payment trigger. */

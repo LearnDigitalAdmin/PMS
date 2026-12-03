@@ -1,6 +1,7 @@
 // functions/src/index.ts - TypeScript Version with South Africa Region
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
+import { getFunctions } from 'firebase-admin/functions';
 import { JOB_QUEUE } from './jobQueue';
 import { CallableRequest, HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
 import { initializeApp, getApps } from 'firebase-admin/app';
@@ -3188,33 +3189,54 @@ export const plotWebhookHealth = onRequest({
     });
 });
 
-// Payment -> signed receipt -> tenant. Separate from processInvoiceNotifications because rendering needs Chromium (2GiB).
+// Payment -> signed receipt -> tenant. The trigger is CHEAP (256MiB, many events per instance): it only spots new money and puts a
+// de-duplicated task on a queue. The heavy part (Chromium) runs in receiptWorker, which the queue throttles - a burst of
+// payments (month start) waits in the queue instead of spinning up dozens of 2GiB instances.
 export const processPaymentReceipts = onDocumentWritten({
     document: 'users/{userId}/invoices/{invoiceId}',
     region: 'africa-south1',
-    memory: '2GiB',
-    timeoutSeconds: 120,
-    concurrency: 1,
-    maxInstances: 10,
-    secrets: BUNDLE_SECRETS
 }, async (event) => {
     try {
         if (!event.data?.after.exists) return;
         const invoice = event.data.after.data();
         const before = event.data.before?.exists ? event.data.before.data() : null;
         if (!invoice || invoice.deleted === true) return;
-        const { invoiceId } = event.params;
-        if (!invoice.localId) invoice.localId = invoiceId;
-        if (invoice.userId === undefined) invoice.userId = event.params.userId;
-
+        const { invoiceId, userId } = event.params;
         const cumulative = Math.round((Number(invoice.amountPaid) || 0) * 100) / 100;
         // The money THIS write added. A new document (first sync of an invoice paid offline) counts what the tenant was not yet told about.
         const paidNow = Math.round((cumulative - (before ? Number(before.amountPaid) || 0 : notifiedPaidAmount(invoice))) * 100) / 100;
         if (paidNow <= 0) return;
-        await sendPaymentReceiptNotification(invoice, invoiceId, paidNow, cumulative);
-    } catch (error) {
+        await getFunctions().taskQueue('locations/us-central1/functions/receiptWorker').enqueue(
+            { userId, invoiceId, paidNow, cumulative },
+            { id: `${userId}_${invoiceId}_${Math.round(cumulative * 100)}`, dispatchDeadlineSeconds: 300 },   // same payment -> same task id -> never queued twice
+        );
+    } catch (error: any) {
+        if (error?.code === 'functions/task-already-exists' || /already exists/i.test(String(error?.message))) return;
         console.error('processPaymentReceipts error:', error);
     }
+});
+
+export const receiptWorker = onTaskDispatched({
+    region: 'us-central1',
+    memory: '2GiB',
+    timeoutSeconds: 120,
+    concurrency: 1,
+    maxInstances: 5,
+    retryConfig: { maxAttempts: 4, minBackoffSeconds: 30 },
+    rateLimits: { maxConcurrentDispatches: 5, maxDispatchesPerSecond: 2 },
+    secrets: BUNDLE_SECRETS,
+}, async (req) => {
+    const { userId, invoiceId, paidNow, cumulative } = req.data as { userId: string; invoiceId: string; paidNow: number; cumulative: number };
+    const snap = await db.collection('users').doc(String(userId)).collection('invoices').doc(String(invoiceId)).get();
+    if (!snap.exists) return;
+    const invoice = snap.data()!;
+    if (invoice.deleted === true) return;
+    if (!invoice.localId) invoice.localId = invoiceId;
+    if (invoice.userId === undefined) invoice.userId = userId;
+    await sendPaymentReceiptNotification(invoice, invoiceId, Number(paidNow), Number(cumulative));
+    // The claim is released only when nothing was issued: throw so the queue retries with backoff.
+    const claim = await snap.ref.collection('receipts').doc(String(Math.round(Number(cumulative) * 100))).get();
+    if (!claim.exists) throw new Error(`receipt for ${invoiceId}@${cumulative} not issued; retrying`);
 });
 
 // Main Cloud Function - Invoice Document Trigger - SOUTH AFRICA REGION
