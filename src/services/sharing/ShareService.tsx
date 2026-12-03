@@ -6,6 +6,7 @@ import { Browser } from '@capacitor/browser';
 import { formatCurrency, formatDate } from '../../utils/FormatUtils';
 import { generateInvoicePDF, downloadPDF, generatePDFFilename } from '../pdf/PDFService';
 import type { InvoiceWithDetails, Property, Payment } from '../database/Database';
+import { isInvoicePaid, requestReceiptForPaidInvoice } from '../pdf/ReceiptService';
 import cogvanaMessages from '../../assets/cogvana.json';
 
 export interface ShareOptions {
@@ -75,6 +76,8 @@ export async function shareViaWhatsApp(
   options: any,
   user: any
 ): Promise<void> {
+  // PAID: send the signed, verifiable receipt instead of the invoice.
+  if (isInvoicePaid(invoice)) { await requestReceiptForPaidInvoice(invoice, property, _payments, undefined, user, companyInfo); return; }
   try {
     // Generate PDF with Samuhia integration
     const pdfBytes = await generateInvoicePDF(invoice, property, companyInfo, options, user);
@@ -139,6 +142,8 @@ export async function shareViaEmail(
   options: any,
   user: any
 ): Promise<void> {
+  // PAID: send the signed, verifiable receipt instead of the invoice.
+  if (isInvoicePaid(invoice)) { await requestReceiptForPaidInvoice(invoice, property, _payments, undefined, user, companyInfo); return; }
   try {
     // Generate PDF with Samuhia integration
     const pdfBytes = await generateInvoicePDF(invoice, property, companyInfo, options, user);
@@ -557,6 +562,8 @@ export async function shareInvoicePDF(
   options: any,
   user: any
 ): Promise<void> {
+  // PAID: send the signed, verifiable receipt instead of the invoice.
+  if (isInvoicePaid(invoice)) { await requestReceiptForPaidInvoice(invoice, property, _payments, undefined, user, companyInfo); return; }
   try {
     // Generate PDF
     const pdfBytes = await generateInvoicePDF(invoice, property, companyInfo, options, user);
@@ -636,7 +643,7 @@ export async function shareBulkInvoicePDFs(
       const firstProperty = properties.find(p => p.id === firstInvoice.propertyId);
       //const firstPayments = payments[0] || [];
       
-      if (firstProperty) {
+      if (firstProperty && !isInvoicePaid(firstInvoice)) {
         const pdfBytes = await generateInvoicePDF(firstInvoice, firstProperty, companyInfo, options, user);
         const filename = `Sample_${generatePDFFilename(firstInvoice)}`;
         await downloadPDF(pdfBytes, filename, user);
@@ -862,7 +869,7 @@ Total Amount: ${formatCurrency(invoice.totalAmount)}
 Paid: ${formatCurrency(invoice.amountPaid)}
 Balance: ${formatCurrency(balanceDue)}
 
-Status: ${balanceDue > 0 ? 'UNPAID' : 'PAID'}
+Status: ${balanceDue > 0 ? 'UNPAID' : 'PAID - use the signed receipt as proof of payment'}
 ${invoice.dueDate ? `Due: ${formatDate(new Date(invoice.dueDate))}` : ''}`;
 }
 

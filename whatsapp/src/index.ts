@@ -19,6 +19,7 @@ import {
   type DeskSmsWiring,
 } from './desk';
 import { firstName } from './dear';
+import { issueInvoiceReceipt } from './receipts/invoiceReceipt';
 import { COMMS_SENDER_ID, COMMS_MAX_COMPOSED, COMMS_MAX_RECIPIENTS, COMMS_TYPES, COMMS_KINDS, composeComms, commsCredits, type CommsType, type CommsKind } from './comms';
 import { BUNDLE_SECRETS, bundleSecret } from './secretsBundle';
 
@@ -655,6 +656,7 @@ async function getInvoiceShortLink(invoice: any, invoiceLocalId: string): Promis
     try {
         const userId = invoice?.userId ? String(invoice.userId) : "";
         if (!userId || !invoiceLocalId || invoiceLocalId === "unknown") return null;
+        if (invoice?.isPaid === true || invoice?.pdfStatus === "paid" || invoice?.status === "paid") return null;   // a paid invoice is never linked: the receipt is
         if (!isAllowedRedirectTarget(invoice?.pdfUrl)) return null;
 
         const idxRef = db.collection("shortLinkIndex")
@@ -1103,88 +1105,78 @@ function notifiedPaidAmount(invoice: any): number {
     return invoice.hasPaid === true ? Number(invoice.amountPaid) || 0 : 0;
 }
 
-async function sendPaymentSuccessNotification(
-    invoice: any,
-    fallbackInvoiceId: string | null = null
-): Promise<boolean> {
+/** Short link that opens ONE receipt PDF (kind "receipt" - the redirect serves exactly this file, never the invoice). */
+async function getReceiptShortLink(userId: string, invoiceId: string, url: string): Promise<string | null> {
     try {
-        // The Firestore DOCUMENT ID is the authority for every write-back and link. `invoice.localId` is only
-        // equal to it for invoices created in the app; other platforms may store a different localId.
-        const invoiceLocalId = fallbackInvoiceId || invoice.localId || "unknown";
-        // A part-payment is announced like a full one: only the NEW money, plus the balance still due.
-        const amountPaid = Number(invoice.amountPaid) || 0;
-        const paidNow = Math.round((amountPaid - notifiedPaidAmount(invoice)) * 100) / 100;
-        if (paidNow <= 0) {
-            console.log(`Invoice ${invoiceLocalId}: payment already announced, skipping`);
-            return false;
-        }
-        const isFullyPaid = invoice.isPaid === true || invoice.pdfStatus === "paid";
-        const balanceDue = isFullyPaid ? 0 : Math.max(0, (Number(invoice.totalAmount) || 0) - amountPaid);
-        const announced = { hasPaid: isFullyPaid, paidNotifiedAmount: amountPaid };
-
-        console.log(`Sending payment success notification for invoice ${invoiceLocalId}`);
-        const { tenant, property, user, company } = await getInvoiceContext(invoice, fallbackInvoiceId);
-
-        if (!canSendNotification(user, "payment")) {
-            console.log(`User ${user.localId} cannot receive payment notifications`);
-            return false;
-        }
-
-        const consentCheck = await checkTenantConsent(tenant.phone);
-        if (!consentCheck.hasConsent) {
-            const shortLink = await getInvoiceShortLink(invoice, invoiceLocalId);
-            const smsMsg = buildSmsMessage(SMS_TEMPLATES.PAYMENT_SUCCESS, {
-                tenantName:  tenant.name,
-                amountPaid:  formatCurrency(paidNow),
-                ...(balanceDue > 0 ? { balance: formatCurrency(balanceDue) } : {}),
-                propertyUnit: `${property.name} ${tenant.unitNumber || ""}`.trim(),
-                agentName:    company?.name  || user.name,
-                ...(shortLink ? { link: shortLink, maxExtraTokens: "0" } : {}),
-            });
-            const smsSent = await trySmsOnly(tenant.phone, smsMsg, invoice.userId);
-            if (!smsSent) {
-                return await sendConsentRequest(tenant, property, company, user);
+        if (!isAllowedRedirectTarget(url)) return null;
+        for (let attempt = 0; attempt < 5; attempt++) {
+            const code = newShortCode();
+            try {
+                await db.collection("shortLinks").doc(code).create({ userId: String(userId), invoiceId: String(invoiceId), url, kind: "receipt", clicks: 0, createdAt: FieldValue.serverTimestamp() });
+                return buildShortUrl(code);
+            } catch (e: any) {
+                if (e?.code === 6 || /already exists/i.test(String(e?.message))) continue;
+                throw e;
             }
-            await updateInvoiceFlags(invoice.userId, invoiceLocalId, announced);
-            return smsSent;
         }
-
-        if (!tenant.phone) {
-            console.error(`No phone for tenant ${tenant.name}`);
-            return false;
-        }
-
-        const shortLink = await getInvoiceShortLink(invoice, invoiceLocalId);
-        const smsMsg = buildSmsMessage(SMS_TEMPLATES.PAYMENT_SUCCESS, {
-            tenantName:   tenant.name,
-            amountPaid:   formatCurrency(paidNow),
-            ...(balanceDue > 0 ? { balance: formatCurrency(balanceDue) } : {}),
-            propertyUnit: `${property.name} ${tenant.unitNumber || ""}`.trim(),
-            agentName:    company?.name  || user.name,
-            ...(shortLink ? { link: shortLink } : {}),
-        });
-
-        const processedUrl  = processFirebaseUrlForWhatsApp(invoice.pdfUrl);
-        const templateParams = [
-            tenant.name,
-            formatCurrency(paidNow),
-            `${property.name} ${tenant.unitNumber || ""}`.trim(),
-        ];
-
-        const success = await sendSmsWithWhatsAppFallback({
-            phone:       tenant.phone,
-            smsMessage:  smsMsg,
-            userId:      invoice.userId,
-            sendWhatsApp: () =>
-                sendWhatsAppMessage(tenant.phone, TEMPLATES.PAYMENT_SUCCESS, templateParams, processedUrl),
-        });
-
-        if (success) {
-            await updateInvoiceFlags(invoice.userId, invoiceLocalId, announced);
-        }
-        return success;
+        return null;
     } catch (error) {
-        console.error("Error in sendPaymentSuccessNotification:", error);
+        console.error("Receipt short link creation failed:", error);
+        return null;
+    }
+}
+
+/**
+ * A payment was recorded on the invoice (app, desk, Paystack rent, or a Lipa Mos Mos payout settlement): issue a SIGNED receipt
+ * and send THAT to the tenant. The invoice PDF is never sent as proof of payment. Lipa Mos Mos instalments never touch the
+ * invoice, so they get no receipt; the payout settlement that credits the invoice does.
+ * Exactly once per cumulative amount: receipts/{cents} is a create-once claim, released on failure so the next write retries.
+ */
+async function sendPaymentReceiptNotification(invoice: any, invoiceDocId: string, paidNow: number, cumulative: number): Promise<boolean> {
+    const userId = String(invoice.userId);
+    const claim = db.collection("users").doc(userId).collection("invoices").doc(invoiceDocId).collection("receipts").doc(String(Math.round(cumulative * 100)));
+    try {
+        await claim.create({ status: "issuing", amount: paidNow, cumulative, createdAt: FieldValue.serverTimestamp() });
+    } catch (e: any) {
+        if (e?.code === 6 || /already exists/i.test(String(e?.message))) { console.log(`Invoice ${invoiceDocId}: receipt for ${cumulative} already claimed, skipping`); return false; }
+        throw e;
+    }
+    try {
+        const { tenant, property, user, company } = await getInvoiceContext(invoice, invoiceDocId);
+        const isFullyPaid = invoice.isPaid === true || invoice.pdfStatus === "paid" || invoice.status === "paid";
+        const balanceDue = isFullyPaid ? 0 : Math.max(0, (Number(invoice.totalAmount) || 0) - cumulative);
+
+        // 1) the receipt is ALWAYS issued (the landlord can open it from the app); delivery below is best-effort.
+        const receipt = await issueInvoiceReceipt({ uid: userId, invoiceId: invoiceDocId, invoice, tenant, property, user, company, paidNowKes: paidNow, cumulativeKes: cumulative });
+        await claim.update({ status: "issued", code: receipt.code, url: receipt.url, issuedAt: FieldValue.serverTimestamp() });
+        await updateInvoiceFlags(userId, invoiceDocId, { lastReceiptCode: receipt.code, lastReceiptUrl: receipt.url, lastReceiptAt: new Date().toISOString(), hasPaid: isFullyPaid, paidNotifiedAmount: cumulative });
+
+        if (!canSendNotification(user, "payment")) { console.log(`User ${user.localId} cannot receive payment notifications; receipt ${receipt.code} issued only`); return false; }
+        if (!tenant.phone) { console.error(`No phone for tenant ${tenant.name}; receipt ${receipt.code} issued only`); return false; }
+
+        const unit = `${property.name} ${tenant.unitNumber || ""}`.trim();
+        const link = await getReceiptShortLink(userId, invoiceDocId, receipt.url);
+        const smsParams = {
+            tenantName: tenant.name, amountPaid: formatCurrency(paidNow), ...(balanceDue > 0 ? { balance: formatCurrency(balanceDue) } : {}),
+            propertyUnit: unit, agentName: company?.name || user.name,
+        };
+        const consent = await checkTenantConsent(tenant.phone);
+        if (!consent.hasConsent) {
+            const smsMsg = buildSmsMessage(SMS_TEMPLATES.PAYMENT_SUCCESS, { ...smsParams, ...(link ? { link, maxExtraTokens: "0" } : {}) });
+            const sent = await trySmsOnly(tenant.phone, smsMsg, invoice.userId);
+            if (!sent) return await sendConsentRequest(tenant, property, company, user);
+            return sent;
+        }
+        const smsMsg = buildSmsMessage(SMS_TEMPLATES.PAYMENT_SUCCESS, { ...smsParams, ...(link ? { link } : {}) });
+        return await sendSmsWithWhatsAppFallback({
+            phone: tenant.phone, smsMessage: smsMsg, userId: invoice.userId,
+            sendWhatsApp: () => sendWhatsAppMessage(tenant.phone, TEMPLATES.PAYMENT_SUCCESS, [tenant.name, formatCurrency(paidNow), unit], processFirebaseUrlForWhatsApp(receipt.url)),
+        });
+    } catch (error) {
+        console.error("Error in sendPaymentReceiptNotification:", error);
+        // Release the claim only if no receipt was issued, so the next write retries; an issued receipt is never re-minted.
+        const cur = await claim.get().catch(() => null);
+        if (!cur?.exists || cur.data()?.status !== "issued") await claim.delete().catch(() => undefined);
         return false;
     }
 }
@@ -2962,7 +2954,7 @@ async function updateInvoiceFlags(userId: string, invoiceLocalId: string, flags:
 // them here each sync looked like a real edit and re-ran the notification job for every invoice: each run reserved
 // SMS credits (and WhatsApp credits) and refunded them when the send failed or was skipped, so users/{id}.tokens
 // bounced up and down (104 -> 102 -> 100 -> 102 -> 104) and unsent notifications were retried on every sync.
-const NOTIFICATION_FLAG_KEYS = ['isNew', 'hasPaid', 'isDue', 'paidNotifiedAmount', 'appClaimedAt', 'lastSyncTime', 'lastModified'];
+const NOTIFICATION_FLAG_KEYS = ['isNew', 'hasPaid', 'isDue', 'paidNotifiedAmount', 'lastReceiptCode', 'lastReceiptUrl', 'lastReceiptAt', 'appClaimedAt', 'lastSyncTime', 'lastModified'];
 
 // Returns true if `after` differs from `before` only in the notification
 // flag fields above - i.e. this write was caused by our own updateInvoiceFlags()
@@ -3016,11 +3008,21 @@ export const invoiceLink = onRequest({
         }
         const data = snap.data() || {};
         let target: unknown = data.url;
-        // Prefer the invoice's current PDF (it is regenerated e.g. when the invoice is paid)
-        const inv = await db.collection("users").doc(String(data.userId))
-            .collection("invoices").doc(String(data.invoiceId)).get();
-        const live = inv.data()?.pdfUrl;
-        if (isAllowedRedirectTarget(live)) target = live;
+        if (data.kind !== "receipt") {
+            // An invoice link. Once the invoice is paid it opens the RECEIPT (signed, verifiable) - never the paid invoice PDF.
+            const inv = await db.collection("users").doc(String(data.userId))
+                .collection("invoices").doc(String(data.invoiceId)).get();
+            const i = inv.data() || {};
+            if (i.isPaid === true || i.pdfStatus === "paid" || i.status === "paid") {
+                if (!isAllowedRedirectTarget(i.lastReceiptUrl)) {
+                    res.status(404).type("text/plain").send("Your receipt is being prepared. Please try again in a minute.");
+                    return;
+                }
+                target = i.lastReceiptUrl;
+            } else if (isAllowedRedirectTarget(i.pdfUrl)) {
+                target = i.pdfUrl;
+            }
+        }
 
         if (!isAllowedRedirectTarget(target)) {
             res.status(404).type("text/plain").send("Link not found or expired.");
@@ -3186,6 +3188,35 @@ export const plotWebhookHealth = onRequest({
     });
 });
 
+// Payment -> signed receipt -> tenant. Separate from processInvoiceNotifications because rendering needs Chromium (2GiB).
+export const processPaymentReceipts = onDocumentWritten({
+    document: 'users/{userId}/invoices/{invoiceId}',
+    region: 'africa-south1',
+    memory: '2GiB',
+    timeoutSeconds: 120,
+    concurrency: 1,
+    maxInstances: 10,
+    secrets: BUNDLE_SECRETS
+}, async (event) => {
+    try {
+        if (!event.data?.after.exists) return;
+        const invoice = event.data.after.data();
+        const before = event.data.before?.exists ? event.data.before.data() : null;
+        if (!invoice || invoice.deleted === true) return;
+        const { invoiceId } = event.params;
+        if (!invoice.localId) invoice.localId = invoiceId;
+        if (invoice.userId === undefined) invoice.userId = event.params.userId;
+
+        const cumulative = Math.round((Number(invoice.amountPaid) || 0) * 100) / 100;
+        // The money THIS write added. A new document (first sync of an invoice paid offline) counts what the tenant was not yet told about.
+        const paidNow = Math.round((cumulative - (before ? Number(before.amountPaid) || 0 : notifiedPaidAmount(invoice))) * 100) / 100;
+        if (paidNow <= 0) return;
+        await sendPaymentReceiptNotification(invoice, invoiceId, paidNow, cumulative);
+    } catch (error) {
+        console.error('processPaymentReceipts error:', error);
+    }
+});
+
 // Main Cloud Function - Invoice Document Trigger - SOUTH AFRICA REGION
 // Public unit listing: mirrors users/{userId}/properties/{propertyId}/units/{unitId} to the top-level /units collection
 // (doc id = {ownerId}_{unitId}). Only unit facts are copied: never the landlord's id or any tenant data.
@@ -3297,22 +3328,7 @@ export const processInvoiceNotifications = onDocumentWritten({
             console.log(`Skipping new invoice notification - conditions not met`);
         }
 
-        // 2. Payment Success Notification
-        // Send when money has been received that the tenant has not been told about yet — a part-payment or the final one.
-        const shouldSendPaymentNotification = (Number(invoice.amountPaid) || 0) > notifiedPaidAmount(invoice);
-        
-        if (shouldSendPaymentNotification) {
-            console.log(`Attempting payment success notification for invoice ${invoiceId}`);
-            const success = await sendPaymentSuccessNotification(invoice, invoiceId);
-            if (success) {
-                notificationsSent++;
-                console.log(`Payment success notification sent successfully`);
-            } else {
-                console.log(`Payment success notification failed`);
-            }
-        } else {
-            console.log(`Skipping payment success notification - conditions not met`);
-        }
+        // 2. Payment notifications are sent as signed RECEIPTS by processPaymentReceipts (never as the invoice PDF).
 
         // 3. Overdue Notification
         if (!isInvoicePaid) {

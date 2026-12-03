@@ -20,6 +20,7 @@ import {
 import { database, type InvoiceWithDetails, type Property, type InvoiceFilters, type Invoice, type Payment, type User, type Company } from '../../services/database/Database';
 import { generateInvoicePDF, saveAndOfferShare, generatePDFFilename } from '../../services/pdf/PDFService';
 import { shareInvoiceSummary, shareViaWhatsApp, shareViaEmail } from '../../services/sharing/ShareService';
+import { isInvoicePaid, requestReceiptForPaidInvoice } from '../../services/pdf/ReceiptService';
 import AddInvoice from './AddInvoice';
 import AnInvoice from './AnInvoice';
 import TrialStatsBanner from '../../components/ui/TrialStatsBanner';
@@ -216,8 +217,12 @@ const handleDownloadPDF = async (invoice: InvoiceWithDetails) => {
       throw new Error('Property not found');
     }
 
-    // Get payment history
-    //const payments: Payment[] = await database.getPaymentsByInvoice(invoice.id);
+    // PAID: the signed receipt replaces the invoice.
+    if (isInvoicePaid(invoice)) {
+      const paid: Payment[] = await database.getPaymentsByInvoice(invoice.id);
+      await requestReceiptForPaidInvoice(invoice, property, paid, undefined, user, companyInfo);
+      return;
+    }
     
     // Get stored payment instructions
     const storedInstructions = getStoredPaymentInstructions();

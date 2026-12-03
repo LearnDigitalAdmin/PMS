@@ -26,3 +26,18 @@ export async function requestPaymentReceipt(
   await sharePDF(bytes, res.filename, `Receipt ${res.code}`);
   return { code: res.code, uri };
 }
+
+/** True once the invoice is settled: sharing/downloading it must give the signed receipt, never the invoice PDF. */
+export const isInvoicePaid = (inv: { isPaid?: boolean; amountPaid?: number; totalAmount?: number }): boolean =>
+  inv.isPaid === true || ((inv.totalAmount || 0) > 0 && (inv.amountPaid || 0) >= (inv.totalAmount || 0));
+
+/** The receipt for a paid invoice = the receipt of the payment that settled it (latest applied, non-reversal payment). */
+export async function requestReceiptForPaidInvoice(
+  invoice: InvoiceWithDetails, property: Property, payments: Payment[], unit: string | undefined,
+  user: { tier?: string } | null, company?: { name?: string; address?: string; phone?: string; email?: string } | null,
+): Promise<{ code: string; uri: string }> {
+  const live = payments.filter((p) => (!p.status || p.status === 'applied') && !p.reversalOf && p.amount > 0);
+  const last = [...live].sort((a, b) => new Date(a.paymentDate).getTime() - new Date(b.paymentDate).getTime()).pop();
+  if (!last) throw new Error('No payment found to issue a receipt for.');
+  return requestPaymentReceipt(last, invoice, property, unit, user, company);
+}

@@ -19,6 +19,7 @@ import { database, type InvoiceWithDetails, type Payment, type Property } from '
 import { generateInvoicePDF, saveAndOfferShare, generatePDFFilename } from '../../services/pdf/PDFService';
 import { shareInvoiceSummary, shareViaWhatsApp, shareViaEmail } from '../../services/sharing/ShareService';
 import ReceiptButton from '../../components/ui/ReceiptButton';
+import { isInvoicePaid, requestReceiptForPaidInvoice } from '../../services/pdf/ReceiptService';
 import { invoiceStatus, invoiceBalance, INVOICE_STATUS_LABEL } from '../../utils/InvoiceStatus';
 
 interface AnInvoiceProps {
@@ -156,6 +157,8 @@ const handleDownloadPDF = async () => {
 
   try {
     setProcessingPDF(true);
+    // PAID: the signed receipt replaces the invoice.
+    if (isInvoicePaid(invoice)) { await requestReceiptForPaidInvoice(invoice, property, payments, undefined, user, companyInfo); return; }
     
     // Get stored payment instructions
     const storedInstructions = getStoredPaymentInstructions();

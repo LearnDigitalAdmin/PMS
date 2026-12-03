@@ -48,11 +48,8 @@ export async function htmlToPdf(html: string): Promise<Buffer> {
   } finally { await browser.close(); }
 }
 
-export const generatePaymentReceipt = onCall({
-  region: 'africa-south1', memory: '2GiB', timeoutSeconds: 90, concurrency: 1, maxInstances: 10, secrets: BUNDLE_SECRETS,
-}, async (req) => {
-  const uid = req.auth?.uid; if (!uid) throw new HttpsError('unauthenticated', 'Sign in required');
-  const d = req.data || {};
+/** Signs, registers and renders one receipt. Shared by the app callable and the server-side payment trigger. */
+export async function issueReceipt(uid: string, d: any): Promise<{ code: string; filename: string; pdf: Buffer }> {
   const key = SIGNING_KEY.value(); if (!key) throw new HttpsError('failed-precondition', 'Receipt signing is not configured');
   const db = getFirestore();
 
@@ -86,7 +83,15 @@ export const generatePaymentReceipt = onCall({
   if (!snap.exists) {
     await ref.create({ facts, signature, pdfSha256: sha256(pdf), issuerUid: uid, issuerName: brand.displayName, issuedAt: FieldValue.serverTimestamp(), revoked: false });
   }
-  return { code, filename: `Receipt_${code}.pdf`, pdfBase64: pdf.toString('base64') };
+  return { code, filename: `Receipt_${code}.pdf`, pdf };
+}
+
+export const generatePaymentReceipt = onCall({
+  region: 'africa-south1', memory: '2GiB', timeoutSeconds: 90, concurrency: 1, maxInstances: 10, secrets: BUNDLE_SECRETS,
+}, async (req) => {
+  const uid = req.auth?.uid; if (!uid) throw new HttpsError('unauthenticated', 'Sign in required');
+  const { code, filename, pdf } = await issueReceipt(uid, req.data || {});
+  return { code, filename, pdfBase64: pdf.toString('base64') };
 });
 
 const page = (title: string, body: string, ok: boolean) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>

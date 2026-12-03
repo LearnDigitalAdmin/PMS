@@ -1612,7 +1612,8 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
           if (plan.invoiceDocs) {
           let pdfUrl = existing.exists() ? existing.data()?.pdfUrl : null;
             
-            if (!pdfUrl || existing.data()?.pdfStatus !== statusSuffix) {
+            // A PAID invoice never gets a new (unsigned) PDF: proof of payment is the signed receipt, issued by the server.
+            if (statusSuffix === 'pending' && (!pdfUrl || existing.data()?.pdfStatus !== statusSuffix)) {
               if (existing.exists() && existing.data()?.pdfUrl) {
                 await this.deleteOldPDF(existing.data()!.pdfUrl);
               }
