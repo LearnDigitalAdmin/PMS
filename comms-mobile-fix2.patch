@@ -1,0 +1,82 @@
+diff --git a/src/hooks/useSmsTokens.ts b/src/hooks/useSmsTokens.ts
+index 92c4c77..1dcc5a1 100644
+--- a/src/hooks/useSmsTokens.ts
++++ b/src/hooks/useSmsTokens.ts
+@@ -1,4 +1,4 @@
+-import { useSyncExternalStore } from 'react';
++import { useCallback, useSyncExternalStore } from 'react';
+ import { doc, getDocFromServer, onSnapshot } from 'firebase/firestore';
+ import { db } from '../services/database/FirebaseSync';
+ 
+@@ -24,7 +24,7 @@ function apply(e: Entry, tokens: number | null, fromCache: boolean) {
+ 
+ function subscribeTo(id: string, cb: () => void): () => void {
+   let e = entries.get(id);
+-  if (!e) { e = { snap: LOADING, serverSeen: false, subs: new Set() }; entries.set(id, e); }
++  if (!e) { e = { snap: { tokens: null, loading: true }, serverSeen: false, subs: new Set() }; entries.set(id, e); }
+   e.subs.add(cb);
+   if (!e.unsub) {
+     const entry = e;
+@@ -36,7 +36,7 @@ function subscribeTo(id: string, cb: () => void): () => void {
+     const cur = entries.get(id);
+     if (!cur) return;
+     cur.subs.delete(cb);
+-    if (cur.subs.size === 0) { cur.unsub?.(); entries.delete(id); }
++    if (cur.subs.size === 0) { cur.unsub?.(); cur.unsub = undefined; }   // keep the last confirmed value for the next mount
+   };
+ }
+ 
+@@ -49,17 +49,14 @@ export async function refreshSmsTokens(userId: number | string | undefined): Pro
+ }
+ 
+ if (typeof document !== 'undefined') {
+-  const refreshAll = () => { if (document.visibilityState === 'visible') entries.forEach((_, id) => void refreshSmsTokens(id)); };
++  const refreshAll = () => { if (document.visibilityState === 'visible') entries.forEach((e, id) => { if (e.subs.size) void refreshSmsTokens(id); }); };
+   document.addEventListener('visibilitychange', refreshAll);
+   window.addEventListener('focus', refreshAll);
+ }
+ 
+ export function useSmsTokens(userId: number | string | undefined) {
+   const id = userId ? String(userId) : '';
+-  const snap = useSyncExternalStore(
+-    (cb) => (id ? subscribeTo(id, cb) : () => {}),
+-    () => (id ? entries.get(id)?.snap ?? LOADING : NONE),
+-    () => NONE,
+-  );
++  const subscribe = useCallback((cb: () => void) => (id ? subscribeTo(id, cb) : () => {}), [id]);   // stable per id: no resubscribe every render
++  const snap = useSyncExternalStore(subscribe, () => (id ? entries.get(id)?.snap ?? LOADING : NONE), () => NONE);
+   return snap;
+ }
+diff --git a/src/pages/communications/Communications.tsx b/src/pages/communications/Communications.tsx
+index dc630dd..94d636b 100644
+--- a/src/pages/communications/Communications.tsx
++++ b/src/pages/communications/Communications.tsx
+@@ -137,7 +137,7 @@ const Communications: React.FC = () => {
+   if (!can('comms.send')) return <p className="p-6 text-ink-muted">You do not have access to Communications.</p>;
+ 
+   return (
+-    <div className="max-w-6xl mx-auto p-3 sm:p-6 space-y-3 sm:space-y-4">
++    <div className="w-full max-w-6xl min-w-0 mx-auto p-3 sm:p-6 space-y-3 sm:space-y-4">
+       <div>
+         <h1 className="text-xl sm:text-2xl font-bold text-ink flex items-center gap-2"><MessageSquare className="w-5 h-5 sm:w-6 sm:h-6" /> Communications</h1>
+         <p className="text-xs sm:text-sm text-ink-muted mt-1">
+@@ -146,8 +146,8 @@ const Communications: React.FC = () => {
+         </p>
+       </div>
+ 
+-      <div className="grid lg:grid-cols-5 gap-4">
+-        <section className="lg:col-span-3 bg-surface-muted border border-line rounded-xl p-3 space-y-3">
++      <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-5 gap-3 sm:gap-4">
++        <section className="min-w-0 lg:col-span-3 bg-surface-muted border border-line rounded-xl p-3 space-y-3">
+           <div className="flex gap-1 overflow-x-auto pb-1 -mx-1 px-1">
+             {TABS.map((t) => (
+               <button key={t.id} onClick={() => setTab(t.id)} className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full text-sm border ${tab === t.id ? 'bg-blue-600 text-white border-blue-600' : 'border-line text-ink-soft'}`}>
+@@ -176,7 +176,7 @@ const Communications: React.FC = () => {
+           </div>
+         </section>
+ 
+-        <section ref={composerRef} className="lg:col-span-2 scroll-mt-16 bg-surface-muted border border-line rounded-xl p-3 space-y-3">
++        <section ref={composerRef} className="min-w-0 lg:col-span-2 scroll-mt-16 bg-surface-muted border border-line rounded-xl p-3 space-y-3">
+           <div className="flex gap-1 overflow-x-auto pb-1 -mx-1 px-1">
+             {COMMS_TYPES.map((t) => (
+               <button key={t} onClick={() => setType(t)} disabled={phase !== 'edit'} className={`shrink-0 px-3 py-1.5 rounded-full text-sm border ${type === t ? 'bg-blue-600 text-white border-blue-600' : 'border-line text-ink-soft'}`}>{COMMS_TYPE_LABEL[t]}</button>

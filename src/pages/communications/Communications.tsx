@@ -137,7 +137,7 @@ const Communications: React.FC = () => {
   if (!can('comms.send')) return <p className="p-6 text-ink-muted">You do not have access to Communications.</p>;
 
   return (
-    <div className="max-w-6xl mx-auto p-3 sm:p-6 space-y-3 sm:space-y-4">
+    <div className="w-full max-w-6xl min-w-0 mx-auto p-3 sm:p-6 space-y-3 sm:space-y-4">
       <div>
         <h1 className="text-xl sm:text-2xl font-bold text-ink flex items-center gap-2"><MessageSquare className="w-5 h-5 sm:w-6 sm:h-6" /> Communications</h1>
         <p className="text-xs sm:text-sm text-ink-muted mt-1">
@@ -146,8 +146,8 @@ const Communications: React.FC = () => {
         </p>
       </div>
 
-      <div className="grid lg:grid-cols-5 gap-4">
-        <section className="lg:col-span-3 bg-surface-muted border border-line rounded-xl p-3 space-y-3">
+      <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-5 gap-3 sm:gap-4">
+        <section className="min-w-0 lg:col-span-3 bg-surface-muted border border-line rounded-xl p-3 space-y-3">
           <div className="flex gap-1 overflow-x-auto pb-1 -mx-1 px-1">
             {TABS.map((t) => (
               <button key={t.id} onClick={() => setTab(t.id)} className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full text-sm border ${tab === t.id ? 'bg-blue-600 text-white border-blue-600' : 'border-line text-ink-soft'}`}>
@@ -176,7 +176,7 @@ const Communications: React.FC = () => {
           </div>
         </section>
 
-        <section ref={composerRef} className="lg:col-span-2 scroll-mt-16 bg-surface-muted border border-line rounded-xl p-3 space-y-3">
+        <section ref={composerRef} className="min-w-0 lg:col-span-2 scroll-mt-16 bg-surface-muted border border-line rounded-xl p-3 space-y-3">
           <div className="flex gap-1 overflow-x-auto pb-1 -mx-1 px-1">
             {COMMS_TYPES.map((t) => (
               <button key={t} onClick={() => setType(t)} disabled={phase !== 'edit'} className={`shrink-0 px-3 py-1.5 rounded-full text-sm border ${type === t ? 'bg-blue-600 text-white border-blue-600' : 'border-line text-ink-soft'}`}>{COMMS_TYPE_LABEL[t]}</button>

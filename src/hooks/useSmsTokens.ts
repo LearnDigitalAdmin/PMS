@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { doc, getDocFromServer, onSnapshot } from 'firebase/firestore';
 import { db } from '../services/database/FirebaseSync';
 
@@ -24,7 +24,7 @@ function apply(e: Entry, tokens: number | null, fromCache: boolean) {
 
 function subscribeTo(id: string, cb: () => void): () => void {
   let e = entries.get(id);
-  if (!e) { e = { snap: LOADING, serverSeen: false, subs: new Set() }; entries.set(id, e); }
+  if (!e) { e = { snap: { tokens: null, loading: true }, serverSeen: false, subs: new Set() }; entries.set(id, e); }
   e.subs.add(cb);
   if (!e.unsub) {
     const entry = e;
@@ -36,7 +36,7 @@ function subscribeTo(id: string, cb: () => void): () => void {
     const cur = entries.get(id);
     if (!cur) return;
     cur.subs.delete(cb);
-    if (cur.subs.size === 0) { cur.unsub?.(); entries.delete(id); }
+    if (cur.subs.size === 0) { cur.unsub?.(); cur.unsub = undefined; }   // keep the last confirmed value for the next mount
   };
 }
 
@@ -49,17 +49,14 @@ export async function refreshSmsTokens(userId: number | string | undefined): Pro
 }
 
 if (typeof document !== 'undefined') {
-  const refreshAll = () => { if (document.visibilityState === 'visible') entries.forEach((_, id) => void refreshSmsTokens(id)); };
+  const refreshAll = () => { if (document.visibilityState === 'visible') entries.forEach((e, id) => { if (e.subs.size) void refreshSmsTokens(id); }); };
   document.addEventListener('visibilitychange', refreshAll);
   window.addEventListener('focus', refreshAll);
 }
 
 export function useSmsTokens(userId: number | string | undefined) {
   const id = userId ? String(userId) : '';
-  const snap = useSyncExternalStore(
-    (cb) => (id ? subscribeTo(id, cb) : () => {}),
-    () => (id ? entries.get(id)?.snap ?? LOADING : NONE),
-    () => NONE,
-  );
+  const subscribe = useCallback((cb: () => void) => (id ? subscribeTo(id, cb) : () => {}), [id]);   // stable per id: no resubscribe every render
+  const snap = useSyncExternalStore(subscribe, () => (id ? entries.get(id)?.snap ?? LOADING : NONE), () => NONE);
   return snap;
 }
