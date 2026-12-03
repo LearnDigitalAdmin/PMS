@@ -1,4 +1,5 @@
 // PaymentModal.tsx - Updated Payment Initiation Modal
+import { periodLabel } from '../../utils/FormatUtils';
 import React, { useState, useEffect } from 'react';
 import { X, Phone, Banknote, AlertCircle, CheckCircle, Loader2, Info } from 'lucide-react';
 import { PaymentService, type Invoice } from './Firebase';
@@ -173,7 +174,7 @@ const PaymentModal: React.FC<PaymentModalProps> = ({
             </div>
             <div className="flex justify-between text-sm">
               <span className="text-ink-muted">Billing Month:</span>
-              <span className="font-semibold text-ink">{invoice.billingMonth}</span>
+              <span className="font-semibold text-ink">{periodLabel(invoice.billingMonth)}</span>
             </div>
             <div className="flex justify-between text-sm">
               <span className="text-ink-muted">Total Amount:</span>

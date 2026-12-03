@@ -18,7 +18,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { database, type InvoiceWithDetails, type Property, type InvoiceFilters, type Invoice, type Payment, type User, type Company } from '../../services/database/Database';
-import { generateInvoicePDF, sharePDF, generatePDFFilename } from '../../services/pdf/PDFService';
+import { generateInvoicePDF, saveAndOfferShare, generatePDFFilename } from '../../services/pdf/PDFService';
 import { shareInvoiceSummary, shareViaWhatsApp, shareViaEmail } from '../../services/sharing/ShareService';
 import AddInvoice from './AddInvoice';
 import AnInvoice from './AnInvoice';
@@ -239,12 +239,12 @@ const handleDownloadPDF = async (invoice: InvoiceWithDetails) => {
     
     const filename = generatePDFFilename(invoice);
     
-    // Share PDF using native sharing
-    await sharePDF(pdfBytes, filename, `Invoice ${invoice.invoiceNumber}`, user);
+    // Save to the device, then offer to share
+    await saveAndOfferShare(pdfBytes, filename, `Invoice ${invoice.invoiceNumber}`);
     
   } catch (error) {
     console.error('PDF generation failed:', error);
-    alert('Failed to generate PDF. Please try again.');
+    alert(error instanceof Error ? error.message : 'Failed to generate PDF.');
   } finally {
     setProcessingPDF(null);
   }
@@ -363,7 +363,7 @@ const handleShareOption = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary
       
   //   } catch (error) {
   //     console.error('PDF generation failed:', error);
-  //     alert('Failed to generate PDF. Please try again.');
+  //     alert(error instanceof Error ? error.message : 'Failed to generate PDF.');
   //   } finally {
   //     setProcessingPDF(null);
   //   }

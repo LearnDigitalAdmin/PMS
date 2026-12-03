@@ -1,3 +1,4 @@
+import { periodLabel } from '../../utils/FormatUtils';
 import React, { useState, useEffect } from 'react';
 import { 
   ArrowLeft, 
@@ -15,7 +16,7 @@ import {
   Clock
 } from 'lucide-react';
 import { database, type InvoiceWithDetails, type Payment, type Property } from '../../services/database/Database';
-import { generateInvoicePDF, sharePDF, generatePDFFilename } from '../../services/pdf/PDFService';
+import { generateInvoicePDF, saveAndOfferShare, generatePDFFilename } from '../../services/pdf/PDFService';
 import { shareInvoiceSummary, shareViaWhatsApp, shareViaEmail } from '../../services/sharing/ShareService';
 import ReceiptButton from '../../components/ui/ReceiptButton';
 import { invoiceStatus, invoiceBalance, INVOICE_STATUS_LABEL } from '../../utils/InvoiceStatus';
@@ -176,12 +177,12 @@ const handleDownloadPDF = async () => {
     
     const filename = generatePDFFilename(invoice);
     
-    // Share PDF using native sharing
-    await sharePDF(pdfBytes, filename, `Invoice ${invoice.invoiceNumber}`, user);
+    // Save to the device, then offer to share
+    await saveAndOfferShare(pdfBytes, filename, `Invoice ${invoice.invoiceNumber}`);
     
   } catch (error) {
     console.error('PDF generation failed:', error);
-    alert('Failed to generate PDF. Please try again.');
+    alert(error instanceof Error ? error.message : 'Failed to generate PDF.');
   } finally {
     setProcessingPDF(false);
   }
@@ -399,7 +400,7 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
                 <h2 className="text-2xl font-bold text-ink mb-2">RENTAL INVOICE</h2>
                 <p className="text-ink-muted">#{invoice.invoiceNumber}</p>
                 <p className="text-sm text-ink-subtle mt-2">
-                  Billing Period: {invoice.billingMonth}
+                  Billing Period: {periodLabel(invoice.billingMonth)}
                 </p>
               </div>
               

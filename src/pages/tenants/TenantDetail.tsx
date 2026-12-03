@@ -1,4 +1,5 @@
 // One tenant: profile, sensitive data (tenant.viewSensitive), timeline, arrears, payment pattern, score, screening, move-out, CRUD per can().
+import { periodLabel } from '../../utils/FormatUtils';
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Pencil, Receipt, Trash2 } from 'lucide-react';
@@ -43,7 +44,7 @@ const TenantDetail: React.FC = () => {
   if (!t || !calc) return <EmptyState title="Tenant not found" hint="They may be outside your access, or were removed." action={<Link to="/tenants" className={btnGhost}>Back to tenants</Link>} />;
   const ctx = { officeId: t.officeId, propertyId: t.propertyId };
   const timeline = [
-    ...data!.invoices.map((i) => ({ at: i.dueDate, key: `i${i.id}`, text: `Invoice ${i.number}`, sub: `${i.billingMonth} · ${KES(i.total)} · ${i.total - i.amountPaid > 0 ? `${KES(i.total - i.amountPaid)} unpaid` : 'paid'}`, tone: 'muted' as const, label: 'Invoice' })),
+    ...data!.invoices.map((i) => ({ at: i.dueDate, key: `i${i.id}`, text: `Invoice ${i.number}`, sub: `${periodLabel(i.billingMonth)} · ${KES(i.total)} · ${i.total - i.amountPaid > 0 ? `${KES(i.total - i.amountPaid)} unpaid` : 'paid'}`, tone: 'muted' as const, label: 'Invoice' })),
     ...data!.payments.map((p) => ({ at: p.paymentDate, key: `p${p.uid}`, text: `Payment ${KES(p.amount)}`, sub: `${p.method}${p.reference ? ` · ${p.reference}` : ''}`, tone: p.status === 'applied' ? ('good' as const) : p.status === 'pending_approval' ? ('warn' as const) : ('bad' as const), label: p.status.replace('_', ' ') })),
   ].sort((a, b) => b.at.localeCompare(a.at));
 

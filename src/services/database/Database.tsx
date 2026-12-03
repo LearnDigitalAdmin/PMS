@@ -2209,7 +2209,7 @@ async updateInvoice(id: number, invoice: Partial<InvoiceInput>): Promise<void> {
     
     // Add other fields
     Object.entries(invoice).forEach(([key, value]) => {
-      if (value !== undefined) {
+      if (value !== undefined && key !== 'id') { // never rewrite the primary key
         const dbKey = key.replace(/([A-Z])/g, '_$1').toLowerCase();
         fields.push(`${dbKey} = ?`);
         values.push(value);

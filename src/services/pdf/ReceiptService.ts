@@ -1,8 +1,7 @@
 // ReceiptService.ts - payment receipts are generated ONLINE (Cloud Function: Puppeteer + Chromium) so they can be signed
 // and verified. Invoices stay on-device. Requires a connection; the caller shows the error if offline.
-import { Share } from '@capacitor/share';
 import { callable } from '../multiuser/firebase';
-import { downloadReceiptPDF } from './PDFService';
+import { downloadReceiptPDF, sharePDF } from './PDFService';
 import { resolveBrand } from '../settings/BrandingSettings';
 import type { InvoiceWithDetails, Payment, Property } from '../database/Database';
 
@@ -24,6 +23,6 @@ export async function requestPaymentReceipt(
   const bin = atob(res.pdfBase64);
   const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
   const uri = await downloadReceiptPDF(bytes, res.filename);
-  await Share.share({ title: `Receipt ${res.code}`, text: `Receipt ${res.code}`, url: uri, dialogTitle: 'Share receipt' });
+  await sharePDF(bytes, res.filename, `Receipt ${res.code}`);
   return { code: res.code, uri };
 }

@@ -7,11 +7,14 @@ import {
   getGlobalPaymentInstructions,
   hasAnyPaymentInstructions
 } from '../../services/settings/PaymentSettings';
+import { isOneOff } from '../../utils/FormatUtils';
 
 // Sentinel tenantId used throughout this wizard to mean "every active tenant
 // in the property" rather than one specific tenant. Real tenant IDs are
 // always positive, so a negative sentinel can never collide with one.
 const ALL_TENANTS_ID = -1;
+
+type InvoiceKind = 'monthly' | 'oneoff_rent' | 'oneoff_other';
 
 // interface AddInvoiceProps {
 //   propertyId?: number;
@@ -107,11 +110,19 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
 
   // Bulk mode ("All Tenants") skips per-tenant rent entry and utility metering
   // entirely, since those can't be filled in for many tenants at once.
+  const [kind, setKind] = useState<InvoiceKind>('monthly');
+  const [oneAmount, setOneAmount] = useState(0);
+  const [oneDesc, setOneDesc] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const oneOff = kind !== 'monthly';
+
   const isBulkMode = formData.tenantId === ALL_TENANTS_ID;
   const selectedPropertyForTenant = properties.find(p => p.id === formData.propertyId);
   const isRentOnlyProperty = selectedPropertyForTenant?.billingMode === 'rent_only';
 
-  const stepDefs = isBulkMode
+  const stepDefs = oneOff
+    ? [{ key: 'property' as const, title: 'One-off Invoice', icon: FileText }]
+    : isBulkMode
     ? [
         { key: 'property' as const, title: 'Property & Tenant', icon: FileText },
         { key: 'other' as const, title: 'Other Charges', icon: Calculator },
@@ -142,10 +153,10 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
   // If the selected property has no utility billing at all, tenant selection
   // is always "All Tenants" — there's nothing else to pick.
   useEffect(() => {
-    if (isRentOnlyProperty && formData.tenantId !== ALL_TENANTS_ID) {
+    if (isRentOnlyProperty && !oneOff && formData.tenantId !== ALL_TENANTS_ID) {
       setFormData(prev => ({ ...prev, tenantId: ALL_TENANTS_ID }));
     }
-  }, [isRentOnlyProperty]);
+  }, [isRentOnlyProperty, oneOff]);
 
   // Update the updateFormData function
   const updateFormData = (field: keyof FormData, value: any) => {
@@ -205,6 +216,12 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
 
   const loadInvoiceForEditing = async (invoice: Invoice) => {
     const property = await database.getPropertyById(invoice.propertyId);
+    if (isOneOff(invoice.billingMonth)) {
+      const isRent = invoice.rentAmount > 0;
+      setKind(isRent ? 'oneoff_rent' : 'oneoff_other');
+      setOneAmount(isRent ? invoice.rentAmount : invoice.otherCharges);
+      setOneDesc(invoice.otherChargesDescription || '');
+    }
     //const tenant = await database.getTenantById(invoice.tenantId);
     
     setFormData({
@@ -255,6 +272,7 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
 const handleSave = async () => {
   if (!validateCurrentStep()) return;
 
+  setSaveError('');
   setLoading(true);
   try {
     // New invoices only: pull recent cloud invoices first (e.g. ones created in Samuhia Desk) so the next
@@ -293,6 +311,35 @@ const handleSave = async () => {
       return;
     }
 
+    if (oneOff) {
+      const isRent = kind === 'oneoff_rent';
+      const data = {
+        tenantId: formData.tenantId,
+        propertyId: formData.propertyId,
+        rentAmount: isRent ? oneAmount : 0,
+        otherCharges: isRent ? 0 : oneAmount,
+        otherChargesDescription: oneDesc.trim(),
+        dueDate: formData.dueDate
+      };
+      let saved: Invoice;
+      if (invoiceId) {
+        await database.updateInvoice(invoiceId, data);
+        saved = await database.getInvoiceById(invoiceId) as Invoice;
+      } else {
+        saved = await database.createInvoice({ ...data, id: 0, billingMonth: `ONCE-${Date.now()}` });
+      }
+      if (onSave) onSave(saved); else onNavigate?.('invoices');
+      return;
+    }
+
+    // A second monthly invoice for the same tenant+month is dropped by cloud sync, so refuse it visibly.
+    if (!invoiceId) {
+      const existing = await database.getInvoices({ tenantId: formData.tenantId, billingMonth: formData.billingMonth });
+      if (existing.length > 0) {
+        throw new Error(`${existing[0].invoiceNumber} already exists for this tenant and month. Use a one-off invoice for extra charges.`);
+      }
+    }
+
     const invoiceData: InvoiceInput = {
       id: formData.tenantId,
       tenantId: formData.tenantId,
@@ -328,7 +375,9 @@ const handleSave = async () => {
     }
   } catch (error) {
     console.error('Error saving invoice:', error);
-    // You might want to show an error message here
+    const message = error instanceof Error ? error.message : String(error);
+    setSaveError(message);
+    alert(`Invoice not saved: ${message}`);
   } finally {
     setLoading(false);
   }
@@ -410,7 +459,13 @@ const handleSave = async () => {
       case 'property': // Property & Tenant
         if (!formData.propertyId) newErrors.propertyId = 'Please select a property';
         if (!formData.tenantId) newErrors.tenantId = 'Please select a tenant';
-        if (!formData.billingMonth) newErrors.billingMonth = 'Please select billing month';
+        if (!oneOff && !formData.billingMonth) newErrors.billingMonth = 'Please select billing month';
+        if (oneOff) {
+          if (formData.tenantId === ALL_TENANTS_ID) newErrors.tenantId = 'Please select a tenant';
+          if (!(oneAmount > 0)) newErrors.rentAmount = 'Amount must be greater than 0';
+          if (kind === 'oneoff_other' && !oneDesc.trim()) newErrors.otherCharges = 'Please describe the charge';
+          if (!formData.dueDate) newErrors.dueDate = 'Please select a due date';
+        }
         break;
 
       case 'rent': // Rent Details (individual-tenant mode only)
@@ -477,6 +532,25 @@ const handleSave = async () => {
           <div className="space-y-6">
             <div>
               <label className="block text-sm font-medium text-ink-soft mb-2">
+                Invoice Type
+              </label>
+              <select
+                value={kind}
+                disabled={!!invoiceId}
+                onChange={(e) => {
+                  setKind(e.target.value as InvoiceKind);
+                  setErrors({});
+                  if (formData.tenantId === ALL_TENANTS_ID) updateFormData('tenantId', 0);
+                }}
+                className="w-full px-3 py-2 border border-line-strong rounded-lg"
+              >
+                <option value="monthly">Monthly rent and utilities</option>
+                <option value="oneoff_rent">Rent, not tied to a month</option>
+                <option value="oneoff_other">Non-rent charge, not tied to a month</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-ink-soft mb-2">
                 Property *
               </label>
               <select
@@ -509,11 +583,11 @@ const handleSave = async () => {
                 className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
                   errors.tenantId ? 'border-red-500' : 'border-line-strong'
                 }`}
-                disabled={!formData.propertyId || !!initialTenantId || isRentOnlyProperty}
+                disabled={!formData.propertyId || !!initialTenantId || (isRentOnlyProperty && !oneOff)}
               >
                 <option value="">Select a tenant</option>
-                <option value={ALL_TENANTS_ID}>All Tenants</option>
-                {!isRentOnlyProperty && tenants.map(tenant => (
+                {!oneOff && <option value={ALL_TENANTS_ID}>All Tenants</option>}
+                {(oneOff || !isRentOnlyProperty) && tenants.map(tenant => (
                   <option key={tenant.id} value={tenant.id}>
                     {tenant.name} {tenant.unitNumber && `(Unit ${tenant.unitNumber})`}
                   </option>
@@ -522,7 +596,7 @@ const handleSave = async () => {
               {errors.tenantId && (
                 <p className="text-red-500 text-sm mt-1">{errors.tenantId}</p>
               )}
-              {isRentOnlyProperty && (
+              {isRentOnlyProperty && !oneOff && (
                 <p className="text-ink-subtle text-xs mt-1">
                   This property is billed as rent only, so invoices are always generated for all tenants at once.
                 </p>
@@ -545,7 +619,31 @@ const handleSave = async () => {
               </div>
             )}
 
-            <div>
+            {oneOff && (
+              <>
+                <label className="block text-sm font-medium text-ink-soft">
+                  Amount (KES) *
+                  <input type="number" value={oneAmount || ''} onChange={(e) => setOneAmount(parseFloat(e.target.value) || 0)}
+                    className="mt-2 w-full px-3 py-2 border border-line-strong rounded-lg" placeholder="0.00" />
+                </label>
+                {errors.rentAmount && <p className="text-red-500 text-sm">{errors.rentAmount}</p>}
+                <label className="block text-sm font-medium text-ink-soft">
+                  Description {kind === 'oneoff_other' && '*'}
+                  <input type="text" value={oneDesc} onChange={(e) => setOneDesc(e.target.value)}
+                    className="mt-2 w-full px-3 py-2 border border-line-strong rounded-lg"
+                    placeholder={kind === 'oneoff_rent' ? 'e.g. Rent deposit, 10 days pro-rata' : 'e.g. Repairs, penalty, service fee'} />
+                </label>
+                {errors.otherCharges && <p className="text-red-500 text-sm">{errors.otherCharges}</p>}
+                <label className="block text-sm font-medium text-ink-soft">
+                  Due Date *
+                  <input type="date" value={formData.dueDate} onChange={(e) => updateFormData('dueDate', e.target.value)}
+                    className="mt-2 w-full px-3 py-2 border border-line-strong rounded-lg" />
+                </label>
+                {errors.dueDate && <p className="text-red-500 text-sm">{errors.dueDate}</p>}
+              </>
+            )}
+
+            {!oneOff && <div>
               <label className="block text-sm font-medium text-ink-soft mb-2">
                 Billing Month *
               </label>
@@ -560,9 +658,9 @@ const handleSave = async () => {
               {errors.billingMonth && (
                 <p className="text-red-500 text-sm mt-1">{errors.billingMonth}</p>
               )}
-            </div>
+            </div>}
 
-            {selectedProperty && selectedTenant && (
+            {!oneOff && selectedProperty && selectedTenant && (
               <div className="bg-blue-50 dark:bg-blue-500/10 p-4 rounded-lg">
                 <h4 className="font-medium text-blue-900 dark:text-blue-300 mb-2">Selected Details</h4>
                 <p className="text-blue-700 dark:text-blue-300 text-sm">Property: {selectedProperty.name}</p>
@@ -1227,6 +1325,7 @@ return (
       <div className="max-w-2xl mx-auto px-4 py-4 sm:py-8">
         <div className="bg-surface rounded-lg shadow-sm p-4 sm:p-6">
           {renderStep()}
+          {saveError && <p role="alert" className="mt-4 text-red-500 text-sm">{saveError}</p>}
         </div>
       </div>
     </div>

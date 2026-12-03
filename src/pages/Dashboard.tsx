@@ -1,3 +1,4 @@
+import { periodLabel } from '../utils/FormatUtils';
 import React, { useState, useEffect, useRef } from 'react';
 import { formatKES } from '../utils/FormatUtils';
 import Money from '../components/ui/Money';
@@ -572,7 +573,7 @@ const RecentActivity: React.FC<{
                     {invoice.tenantName}
                   </p>
                   <p className="text-xs text-ink-subtle truncate">
-                    {invoice.propertyName} • {invoice.billingMonth}
+                    {invoice.propertyName} • {periodLabel(invoice.billingMonth)}
                   </p>
                   <div className="flex items-center mt-1 space-x-2">
                     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${

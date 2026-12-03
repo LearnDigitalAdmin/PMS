@@ -1,4 +1,5 @@
 // Records a payment through money.recordPayment and shows the four outcomes: applied, pending, duplicate, conflict.
+import { periodLabel } from '../../utils/FormatUtils';
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
@@ -61,7 +62,7 @@ const RecordPaymentModal: React.FC<{ tenantId?: number; invoiceId?: number; onCl
       )}
       <Field id="rp-inv" label="Invoice" hint={tenantId && !invoices.loading && open.length === 0 ? 'This tenant has no unpaid invoice.' : undefined}>
         <select id="rp-inv" className={inputCls} value={invoiceId ?? ''} disabled={!tenantId || open.length === 0} onChange={(e) => pick(Number(e.target.value))}>
-          <option value="">Choose an invoice</option>{open.map((i) => <option key={i.id} value={i.id}>{i.billingMonth} · {KES(i.total - i.amountPaid)} unpaid</option>)}
+          <option value="">Choose an invoice</option>{open.map((i) => <option key={i.id} value={i.id}>{periodLabel(i.billingMonth)} · {KES(i.total - i.amountPaid)} unpaid</option>)}
         </select>
       </Field>
       <div className="grid gap-3 sm:grid-cols-2">

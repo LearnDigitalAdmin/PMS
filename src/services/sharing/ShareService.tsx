@@ -1,4 +1,5 @@
 // ShareService.tsx - Updated with PDF Integration
+import { periodLabel } from '../../utils/FormatUtils';
 import { Share } from '@capacitor/share';
 import { Device } from '@capacitor/device';
 import { Browser } from '@capacitor/browser';
@@ -84,11 +85,11 @@ export async function shareViaWhatsApp(
     const balanceDue = invoice.totalAmount - invoice.amountPaid;
     
     
-    const message = ` *RENT INVOICE - ${invoice.billingMonth.toUpperCase()}*
+    const message = ` *INVOICE - ${periodLabel(invoice.billingMonth).toUpperCase()}*
 
 Dear ${invoice.tenantName},
 
-Please find attached your rental invoice for ${property.name}.
+Please find attached your invoice for ${property.name}.
 
  *Invoice #:* ${invoice.invoiceNumber}
  *Total Amount:* ${formatCurrency(invoice.totalAmount)}
@@ -110,7 +111,7 @@ ${balanceDue > 0 ? ' Please make payment as soon as possible.' : ' Thank you! Th
     } else {
       try {
         await Share.share({
-          title: `Your invoice for ${invoice.billingMonth}`,
+          title: `Your invoice ${invoice.invoiceNumber}`,
           text: message,
           url: fileUri,
           dialogTitle: 'Share Invoice via WhatsApp'
@@ -144,7 +145,7 @@ export async function shareViaEmail(
     const filename = generatePDFFilename(invoice);
     const fileUri = await downloadPDF(pdfBytes, filename, user);
     
-    const subject = options.subject || `Your invoice for ${invoice.billingMonth} - ${property.name}`;
+    const subject = options.subject || `Invoice ${invoice.invoiceNumber} - ${property.name}`;
     const body = options.body || generateEnhancedEmailBody(invoice, property);
     const to = options.to || (invoice.tenantEmail ? [invoice.tenantEmail] : []);
     
@@ -197,7 +198,7 @@ I hope this email finds you well. Please find attached your rental invoice for $
 INVOICE DETAILS
 ===============
 Invoice Number: ${invoice.invoiceNumber}
-Billing Period: ${invoice.billingMonth}
+Billing Period: ${periodLabel(invoice.billingMonth)}
 Due Date: ${dueDate}
 
 PAYMENT SUMMARY
@@ -855,7 +856,7 @@ function generateInvoiceSummary(invoice: InvoiceWithDetails, property: Property)
 Property: ${property.name}
 Tenant: ${invoice.tenantName}
 Invoice #: ${invoice.invoiceNumber}
-Period: ${invoice.billingMonth}
+Period: ${periodLabel(invoice.billingMonth)}
 
 Total Amount: ${formatCurrency(invoice.totalAmount)}
 Paid: ${formatCurrency(invoice.amountPaid)}

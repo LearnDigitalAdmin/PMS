@@ -3,7 +3,8 @@
 import { PDFDocument, rgb, StandardFonts, type PDFFont, type PDFPage } from 'pdf-lib';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { formatCurrency, formatDate } from '../../utils/FormatUtils';
+import { Capacitor } from '@capacitor/core';
+import { formatCurrency, formatDate, isOneOff } from '../../utils/FormatUtils';
 import type { InvoiceWithDetails, Property } from '../database/Database';
 import { BRAND_LOGOS, type BrandLogoKey } from './brandAssets';
 import { resolveBrand, safeHex, LOGO_SPEC, type ResolvedBrand } from '../settings/BrandingSettings';
@@ -31,7 +32,11 @@ const hex = (h: string) => { const v = safeHex(h); return rgb(parseInt(v.slice(1
 const tint = (c: ReturnType<typeof rgb>, k = 0.9) => rgb(c.red + (1 - c.red) * k, c.green + (1 - c.green) * k, c.blue + (1 - c.blue) * k);
 const b64 = (s: string) => Uint8Array.from(atob(s.replace(/^data:[^,]+,/, '')), (c) => c.charCodeAt(0));
 
+// The standard PDF fonts throw on newlines and non-Latin-1 characters, so every drawn string goes through this.
+const oneLine = (t: string) => clean(String(t).replace(/\s+/g, ' '));
+
 function fit(f: PDFFont, t: string, size: number, maxW: number): string {
+  t = oneLine(t);
   if (f.widthOfTextAtSize(t, size) <= maxW) return t;
   while (t.length > 1 && f.widthOfTextAtSize(t + '...', size) > maxW) t = t.slice(0, -1);
   return t + '...';
@@ -53,8 +58,8 @@ function wrap(f: PDFFont, text: string, size: number, maxW: number, maxLines: nu
 class Ctx {
   page: PDFPage; f: PDFFont; b: PDFFont;
   constructor(page: PDFPage, f: PDFFont, b: PDFFont) { this.page = page; this.f = f; this.b = b; }
-  t(s: string, x: number, y: number, size = 9, bold = false, color = INK) { this.page.drawText(s, { x, y, size, font: bold ? this.b : this.f, color }); }
-  r(s: string, xr: number, y: number, size = 9, bold = false, color = INK) { const f = bold ? this.b : this.f; this.t(s, xr - f.widthOfTextAtSize(s, size), y, size, bold, color); }
+  t(s: string, x: number, y: number, size = 9, bold = false, color = INK) { s = oneLine(s); this.page.drawText(s, { x, y, size, font: bold ? this.b : this.f, color }); }
+  r(s: string, xr: number, y: number, size = 9, bold = false, color = INK) { s = oneLine(s); const f = bold ? this.b : this.f; this.t(s, xr - f.widthOfTextAtSize(s, size), y, size, bold, color); }
   line(x1: number, y: number, x2: number, color = HAIR, th = 0.6) { this.page.drawLine({ start: { x: x1, y }, end: { x: x2, y }, thickness: th, color }); }
   rect(x: number, y: number, w: number, h: number, color: ReturnType<typeof rgb>) { this.page.drawRectangle({ x, y, width: w, height: h, color }); }
 }
@@ -107,7 +112,7 @@ async function renderInvoice(inv: InvoiceWithDetails, prop: Property, brand: Res
   const sw = c.b.widthOfTextAtSize(status, 8) + 16;
   c.rect(R - sw, H - 94, sw, 16, tint(sCol, 0.85)); c.t(status, R - sw + 8, H - 89, 8, true, sCol);
   const [yy, mm] = (inv.billingMonth || '').split('-').map(Number);
-  const period = yy && mm ? new Date(yy, mm - 1, 1).toLocaleString('en-GB', { month: 'long', year: 'numeric' }) : clean(inv.billingMonth);
+  const period = isOneOff(inv.billingMonth) ? 'One-off' : yy && mm ? new Date(yy, mm - 1, 1).toLocaleString('en-GB', { month: 'long', year: 'numeric' }) : clean(inv.billingMonth);
   const meta: [string, string][] = [['Billing period', period], ['Issued', formatDate(new Date(inv.createdAt))], ['Due', inv.dueDate ? formatDate(new Date(inv.dueDate)) : 'On receipt']];
   meta.forEach(([k, v], i) => { const ly = H - 112 - i * 13; c.r(clean(v), R, ly, 9, true); c.r(k, R - 84, ly, 8, false, MUTED); });
 
@@ -132,7 +137,9 @@ async function renderInvoice(inv: InvoiceWithDetails, prop: Property, brand: Res
     x += col.w;
   });
   y -= 22;
-  const rows: string[][] = [['Monthly rent', '', '', '', '', formatCurrency(inv.rentAmount)]];
+  const once = isOneOff(inv.billingMonth);
+  const rows: string[][] = [];
+  if (!once || inv.rentAmount > 0) rows.push([once ? clean(inv.otherChargesDescription) || 'Rent' : 'Monthly rent', '', '', '', '', formatCurrency(inv.rentAmount)]);
   if (inv.waterCurrentReading > 0 || inv.waterPreviousReading > 0) {
     const u = inv.waterCurrentReading - inv.waterPreviousReading;
     rows.push(['Water consumption', String(inv.waterPreviousReading), String(inv.waterCurrentReading), String(u), formatCurrency(inv.waterUnitPrice), formatCurrency(u * inv.waterUnitPrice)]);
@@ -196,7 +203,7 @@ export async function generatePDFWithErrorHandling(
 
 export function generateEnhancedPDFFilename(invoice: InvoiceWithDetails): string {
   const tenant = clean(invoice.tenantName).replace(/[^a-zA-Z0-9\s]/g, '').replace(/\s+/g, '_');
-  return `Invoice_${clean(invoice.invoiceNumber)}_${tenant}_${invoice.billingMonth.replace(/-/g, '_')}.pdf`;
+  return `Invoice_${clean(invoice.invoiceNumber)}_${tenant}_${isOneOff(invoice.billingMonth) ? 'OneOff' : invoice.billingMonth.replace(/-/g, '_')}.pdf`.replace(/[\\/:*?"<>|]/g, '-');
 }
 export const generatePDFFilename = generateEnhancedPDFFilename;
 
@@ -205,26 +212,65 @@ export function pdfToBase64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
+const isNative = () => Capacitor.isNativePlatform();
+const pdfBlob = (bytes: Uint8Array) => new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
+
+// Browser / desktop: a real file download. (Capacitor Filesystem on web only writes into IndexedDB.)
+function browserDownload(bytes: Uint8Array, filename: string): string {
+  const url = URL.createObjectURL(pdfBlob(bytes));
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return filename;
+}
+
+async function writePDF(bytes: Uint8Array, path: string, directory: Directory): Promise<string> {
+  return (await Filesystem.writeFile({ path, data: pdfToBase64(bytes), directory, recursive: true })).uri;
+}
+
 async function saveFile(bytes: Uint8Array, filename: string, folder: string): Promise<string> {
-  const data = pdfToBase64(bytes);
-  for (const [dir, path] of [[Directory.External, `PlotYangu/${folder}/${filename}`], [Directory.External, filename], [Directory.Cache, `PlotYangu/${filename}`], [Directory.Documents, `PlotYangu/${filename}`]] as const) {
-    try {
-      if (path.includes('/')) await Filesystem.mkdir({ path: path.slice(0, path.lastIndexOf('/')), directory: dir, recursive: true }).catch(() => undefined);
-      return (await Filesystem.writeFile({ path, data, directory: dir })).uri;
-    } catch { /* try next location */ }
+  if (!isNative()) return browserDownload(bytes, filename);
+  let lastError: unknown;
+  for (const dir of [Directory.Documents, Directory.External, Directory.Data]) {
+    try { return await writePDF(bytes, `PlotYangu/${folder}/${filename}`, dir); }
+    catch (e) { lastError = e; console.warn(`PDF save to ${dir} failed:`, e); }
   }
-  throw new Error('Failed to save PDF. Please check storage permissions and available space.');
+  throw new Error(`Failed to save PDF: ${(lastError as Error)?.message || 'storage unavailable'}`);
 }
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export const downloadEnhancedPDF = (bytes: Uint8Array, filename: string, _user?: unknown) => saveFile(bytes, filename, 'invoices');
 export const downloadReceiptPDF = (bytes: Uint8Array, filename: string) => saveFile(bytes, filename, 'receipts');
 
-export async function shareEnhancedPDF(bytes: Uint8Array, filename: string, title = 'Invoice', user?: unknown): Promise<void> {
+const isCancel = (e: unknown) => /cancel|abort/i.test(`${(e as Error)?.name} ${(e as Error)?.message}`);
+
+// Works offline: the file is written to the app cache and handed to the system share sheet.
+export async function shareEnhancedPDF(bytes: Uint8Array, filename: string, title = 'Invoice', _user?: unknown): Promise<void> {
+  void _user;
   try {
-    const url = await downloadEnhancedPDF(bytes, filename, user);
-    await Share.share({ title, text: title, url, dialogTitle: 'Share' });
-  } catch (e) { console.error('PDF share failed:', e); throw new Error('Failed to share PDF. Please check permissions and try again.'); }
+    if (isNative()) {
+      const uri = await writePDF(bytes, `PlotYangu/${filename}`, Directory.Cache);
+      await Share.share({ title, files: [uri], dialogTitle: 'Share' });
+      return;
+    }
+    const file = new File([pdfBlob(bytes)], filename, { type: 'application/pdf' });
+    if (navigator.canShare?.({ files: [file] })) await navigator.share({ title, files: [file] });
+    else browserDownload(bytes, filename);
+  } catch (e) {
+    if (isCancel(e)) return;
+    console.error('PDF share failed:', e);
+    // e.g. the browser refused to open the share sheet: still give the user the file
+    if (!isNative()) { browserDownload(bytes, filename); return; }
+    throw new Error(`Failed to share PDF: ${(e as Error)?.message}`);
+  }
 }
 export const sharePDF = shareEnhancedPDF;
+
+/** Save the file to the device, then offer to share it. */
+export async function saveAndOfferShare(bytes: Uint8Array, filename: string, title: string): Promise<void> {
+  await saveFile(bytes, filename, 'invoices');
+  if (!isNative()) return;
+  if (window.confirm(`Saved ${filename} in the PlotYangu/invoices folder. Share it now?`)) await shareEnhancedPDF(bytes, filename, title);
+}
 
 export { generateEnhancedInvoicePDF as generateInvoicePDF, downloadEnhancedPDF as downloadPDF };

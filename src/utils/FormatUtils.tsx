@@ -1033,3 +1033,6 @@ export function formatList(
 //   formatDate,
 //   formatCurrency
 // };
+// Invoices not tied to a month store a unique "ONCE-<timestamp>" in billingMonth.
+export const isOneOff = (billingMonth?: string): boolean => !!billingMonth?.startsWith('ONCE-');
+export const periodLabel = (billingMonth: string): string => (isOneOff(billingMonth) ? 'One-off' : billingMonth);
