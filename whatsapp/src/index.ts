@@ -32,9 +32,13 @@ const PAYSTACK_SECRET_KEY = bundleSecret('PAYSTACK_SECRET_KEY');
 const PAYSTACK_API_BASE = "https://api.paystack.co";
 
 // Configuration - Replace with your actual values
+// Meta credentials come from the secret bundle (keys ACCESS_TOKEN and PHONE_NUMBER_ID), read at call time: the bundle
+// has no value while the module loads, and there is no .env. Any function that reaches WhatsApp must bind BUNDLE_SECRETS.
+const WHATSAPP_ACCESS_TOKEN = bundleSecret('ACCESS_TOKEN');
+const WHATSAPP_PHONE_NUMBER_ID = bundleSecret('PHONE_NUMBER_ID');
 const WHATSAPP_CONFIG = {
-    ACCESS_TOKEN: process.env.ACCESS_TOKEN,
-    PHONE_NUMBER_ID: process.env.PHONE_NUMBER_ID,
+    get ACCESS_TOKEN() { return WHATSAPP_ACCESS_TOKEN.value(); },
+    get PHONE_NUMBER_ID() { return WHATSAPP_PHONE_NUMBER_ID.value(); },
     VERSION: 'v23.0',
     BASE_URL: 'https://graph.facebook.com'
 };
@@ -2013,6 +2017,7 @@ export const jobCheckExpiredSubscriptions = onTaskDispatched(
 export const jobSendSubscriptionReminders = onTaskDispatched(
   {
     ...JOB_QUEUE,
+    secrets: BUNDLE_SECRETS,   // sends WhatsApp reminders (Meta token lives in the bundle)
     //memory: "512MiB",
   },
   async (event) => {
@@ -2953,7 +2958,11 @@ async function updateInvoiceFlags(userId: string, invoiceLocalId: string, flags:
 // snapshot (the re-run's `before`/`after` predates the OTHER flag write that
 // was still in flight) before the flags settle.
 // appClaimedAt is written by the app when it adopts a Desk-created invoice; it is not a real change to the invoice.
-const NOTIFICATION_FLAG_KEYS = ['isNew', 'hasPaid', 'isDue', 'paidNotifiedAmount', 'appClaimedAt'];
+// lastSyncTime / lastModified are stamped on EVERY invoice by every app sync (FirebaseSync.uploadInvoices), so without
+// them here each sync looked like a real edit and re-ran the notification job for every invoice: each run reserved
+// SMS credits (and WhatsApp credits) and refunded them when the send failed or was skipped, so users/{id}.tokens
+// bounced up and down (104 -> 102 -> 100 -> 102 -> 104) and unsent notifications were retried on every sync.
+const NOTIFICATION_FLAG_KEYS = ['isNew', 'hasPaid', 'isDue', 'paidNotifiedAmount', 'appClaimedAt', 'lastSyncTime', 'lastModified'];
 
 // Returns true if `after` differs from `before` only in the notification
 // flag fields above - i.e. this write was caused by our own updateInvoiceFlags()
@@ -3212,7 +3221,8 @@ export const mirrorPublicUnit = onDocumentWritten({
 
 export const processInvoiceNotifications = onDocumentWritten({
     document: 'users/{userId}/invoices/{invoiceId}',
-    region: 'africa-south1'
+    region: 'africa-south1',
+    secrets: BUNDLE_SECRETS   // HostPinnacle credentials live in the bundle; without this every SMS failed with "Invalid credentials"
 }, async (event) => {
     try {
         const { userId, invoiceId } = event.params;
@@ -3351,7 +3361,8 @@ export const processInvoiceNotifications = onDocumentWritten({
 
 // Job: check for overdue invoices. Runs daily 09:00 Nairobi (when: PAY functions/src/scheduler/registry.ts, triggered by PAY's schedulerHub).
 export const jobCheckOverdueInvoices = onTaskDispatched({
-    ...JOB_QUEUE
+    ...JOB_QUEUE,
+    secrets: BUNDLE_SECRETS   // it sends overdue SMS through the same HostPinnacle path
 }, async () => {
     console.log('Starting daily overdue check with flattened structure in South Africa...');
     
@@ -3418,7 +3429,8 @@ export const jobCheckOverdueInvoices = onTaskDispatched({
 
 // Health check endpoint
 export const healthCheck = onRequest({
-    region: 'africa-south1'
+    region: 'africa-south1',
+    secrets: BUNDLE_SECRETS
 }, async (req, res) => {
     try {
         const testResponse = await axios.get(
