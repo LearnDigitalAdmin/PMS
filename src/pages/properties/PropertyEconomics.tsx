@@ -112,12 +112,12 @@ const PropertyEconomics: React.FC<Props> = ({ propertyId, userId, month, onMonth
                   <span className="text-[10px] font-bold uppercase tracking-wide text-ink-subtle">Only you see this</span>
                 </div>
                 <dl className="mt-3 space-y-2 text-sm">
-                  <Row label={`Commission (${view.commissionRatePct}% of rent collected)`} value={formatKES(view.agent.commission)} />
+                  <Row label={`Commission (${view.commissionRatePct}%)`} value={formatKES(view.agent.commission)} />
                   <Row label={`Collection costs on ${view.totals.systemPayments} platform payment${view.totals.systemPayments === 1 ? '' : 's'}`}
                     sub={view.totals.estimatedCostPayments > 0 ? 'Estimated: exact fees not synced yet' : 'Transaction + platform fees, cut from your commission'}
                     value={`− ${formatKES(view.agent.collectionCost)}`} tone={view.agent.collectionCost > 0 ? 'bad' : undefined} />
                   <Row label="Net commission" value={formatKES(view.agent.netCommission)} strong tone={view.agent.netCommission < 0 ? 'bad' : 'good'} />
-                  {view.agent.agentFees > 0 && <Row label="Agent fees charged to the landlord" value={`+ ${formatKES(view.agent.agentFees)}`} />}
+                  {view.agent.agentFees > 0 && <Row label="Agency fees and charges" value={`+ ${formatKES(view.agent.agentFees)}`} />}
                   <Row label="Your income from this property" value={formatKES(view.agent.totalIncome)} strong />
                 </dl>
                 {view.commission.pendingOnOutstanding > 0 && (

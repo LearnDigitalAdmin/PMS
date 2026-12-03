@@ -239,3 +239,20 @@ test('csv: the report shows commission gross, then collection cost taken off, th
   assert.ok(csv.includes('"Mwangaza",10.00,10000.00'));
   assert.ok(csv.endsWith('\r\n'));
 });
+
+test('settlement: agency money stays out of the landlord statement, full settlement earns no commission', () => {
+  const inv = (id: number, extra: object) => ({ id, tenantId: id, tenantName: 'T', billingMonth: '2026-12', rent: 0, water: 0, power: 0, other: 0, total: 0, amountPaid: 1000, ...extra });
+  const r = buildPropertyMonth(
+    [inv(1, { rent: 1000 }), inv(2, { rent: 1000, rentSettlement: 'full' }), inv(3, { rent: 1000, rentSettlement: 'agency' }),
+     inv(4, { other: 1000, otherSettlement: 'agency' }), inv(5, { other: 1000, otherSettlement: 'commission' }), inv(6, { other: 1000 })],
+    [1, 2, 3, 4, 5, 6].map((invoiceId) => ({ invoiceId, amount: 1000, channel: 'direct' as const, collectionCost: 0 })),
+    { commissionRatePct: 10, includeBills: false },
+  );
+  assert.equal(r.totals.rentCollected, 2000);
+  assert.equal(r.agent.commission, 200);
+  assert.equal(r.agent.agencyCharges, 2000);
+  assert.equal(r.statement.netPayable, 2800);
+  assert.equal(r.funds.billsKept, 1000);
+  assert.equal(r.totals.collected, 6000);
+  assert.ok(r.funds.balances);
+});

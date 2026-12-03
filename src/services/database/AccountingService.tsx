@@ -45,13 +45,13 @@ class AccountingService {
   private async loadInvoiceFacts(propertyId: number, month: string): Promise<InvoiceFacts[]> {
     const result = await database.db!.query(
       `SELECT i.id, i.tenant_id, t.name AS tenant_name, t.unit_number, i.billing_month,
-              i.rent_amount, i.total_amount, i.amount_paid, i.other_charges,
+              i.rent_amount, i.total_amount, i.amount_paid, i.other_charges, i.rent_settlement, i.other_settlement,
               ((i.water_current_reading - i.water_previous_reading) * i.water_unit_price + i.water_standing_fee) AS water_calc,
               ((i.power_current_reading - i.power_previous_reading) * i.power_unit_price) AS power_calc
          FROM invoices i
          JOIN tenants t ON t.id = i.tenant_id AND t.is_restricted = 0
          JOIN properties p ON p.id = i.property_id AND p.is_restricted = 0
-        WHERE i.property_id = ? AND i.billing_month = ?
+        WHERE i.property_id = ? AND (CASE WHEN i.billing_month LIKE 'ONCE-%' THEN substr(COALESCE(i.due_date, i.created_at), 1, 7) ELSE i.billing_month END) = ?
         ORDER BY t.unit_number, t.name`,
       [propertyId, month]
     );
@@ -64,7 +64,8 @@ class AccountingService {
       const power = Math.min(bills - water, Math.max(0, Number(row.power_calc) || 0));
       return {
         id: Number(row.id), tenantId: Number(row.tenant_id), tenantName: String(row.tenant_name ?? ''), unit: row.unit_number ? String(row.unit_number) : undefined,
-        billingMonth: String(row.billing_month), rent: r2(rent), water: r2(water), power: r2(power), other: r2(bills - water - power),
+        billingMonth: String(row.billing_month),
+        rentSettlement: row.rent_settlement || undefined, otherSettlement: row.other_settlement || undefined, rent: r2(rent), water: r2(water), power: r2(power), other: r2(bills - water - power),
         total: r2(rent + bills), amountPaid: Number(row.amount_paid) || 0,
       };
     });

@@ -1087,6 +1087,9 @@ private async upsertInvoice(data: any): Promise<boolean> {
         data.isPaid ? 1 : 0
       ]);
       
+      await database.db!.run('UPDATE invoices SET rent_settlement = ?, other_settlement = ? WHERE id = ?',
+        [data.rentSettlement || null, data.otherSettlement || null, data.localId]);
+      
       console.log(`✅ Created invoice ${data.localId} for tenant ${data.tenantId}`);
       
     } else if (this.isNewer(this.cloudModified(data), local.updatedAt)) {
@@ -1103,7 +1106,9 @@ private async upsertInvoice(data: any): Promise<boolean> {
         powerUnitPrice: data.powerUnitPrice ?? local.powerUnitPrice,
         otherCharges: data.otherCharges ?? local.otherCharges,
         otherChargesDescription: data.otherChargesDescription || local.otherChargesDescription,
-        dueDate: data.dueDate || local.dueDate
+        dueDate: data.dueDate || local.dueDate,
+        rentSettlement: data.rentSettlement !== undefined ? data.rentSettlement : local.rentSettlement,
+        otherSettlement: data.otherSettlement !== undefined ? data.otherSettlement : local.otherSettlement
       });
       
       // Update payment data separately

@@ -74,7 +74,7 @@ export async function listInvoices(f?: { tenantId?: number; propertyId?: number;
   if (f?.tenantId) { where.push('i.tenant_id = ?'); params.push(f.tenantId); }
   if (f?.propertyId) { where.push('i.property_id = ?'); params.push(f.propertyId); }
   if (f?.officeId) { where.push(`COALESCE(i.office_id, 'HO') = ?`); params.push(f.officeId); }
-  if (f?.month) { where.push('i.billing_month = ?'); params.push(f.month); }
+  if (f?.month) { where.push("(CASE WHEN i.billing_month LIKE 'ONCE-%' THEN substr(COALESCE(i.due_date, i.created_at), 1, 7) ELSE i.billing_month END) = ?"); params.push(f.month); }
   const rows = await q(
     `SELECT i.*, t.name AS tenant_name, t.unit_number FROM invoices i JOIN tenants t ON t.id = i.tenant_id
       WHERE ${where.join(' AND ')} ORDER BY i.billing_month DESC, i.id DESC`, params);

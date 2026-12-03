@@ -842,6 +842,9 @@ export class Tables {
         { query: `ALTER TABLE transcript_items ADD COLUMN source TEXT DEFAULT 'manual'`, column: 'source' },
         { query: `ALTER TABLE transcript_items ADD COLUMN retained_by_agent INTEGER DEFAULT 0`, column: 'retained_by_agent' },
         { query: `ALTER TABLE properties ADD COLUMN include_bills_default INTEGER DEFAULT 1`, column: 'include_bills_default' },
+        // Who gets the money: 'commission' | 'full' | 'agency' (NULL = default rules)
+        { query: `ALTER TABLE invoices ADD COLUMN rent_settlement TEXT`, column: 'rent_settlement' },
+        { query: `ALTER TABLE invoices ADD COLUMN other_settlement TEXT`, column: 'other_settlement' },
         // Business expenses sync across devices like everything else
         { query: `ALTER TABLE business_expenses ADD COLUMN uid TEXT`, column: 'uid' },
         { query: `ALTER TABLE business_expenses ADD COLUMN deleted INTEGER DEFAULT 0`, column: 'deleted' },

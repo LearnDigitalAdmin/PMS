@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { firebaseSyncService } from '../../services/database/FirebaseSync';
 import { ChevronLeft, ChevronRight, Check, Calculator, Calendar, Zap, Droplets, FileText, Save, AlertCircle, Info, CreditCard, Users, Settings } from 'lucide-react';
-import { database, type Property, type Tenant, type Invoice, type InvoiceInput } from '../../services/database/Database';
+import { database, type Property, type Tenant, type Invoice, type InvoiceInput, type Settlement } from '../../services/database/Database';
 import {
   type PaymentInstructions as GlobalPaymentInstructions,
   getGlobalPaymentInstructions,
@@ -115,6 +115,29 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
   const [oneDesc, setOneDesc] = useState('');
   const [saveError, setSaveError] = useState('');
   const oneOff = kind !== 'monthly';
+  const [rentSettlement, setRentSettlement] = useState<Settlement>('commission');
+  const [otherSettlement, setOtherSettlement] = useState<Settlement | ''>('');
+  const rentSettlementField = (
+    <label className="block text-sm font-medium text-ink-soft">
+      Who gets this rent?
+      <select value={rentSettlement} onChange={(e) => setRentSettlement(e.target.value as Settlement)} className="mt-2 w-full px-3 py-2 border border-line-strong rounded-lg">
+        <option value="commission">Landlord, less agency commission</option>
+        <option value="full">Landlord, settle in full</option>
+        <option value="agency">Agency money (not paid to landlord)</option>
+      </select>
+    </label>
+  );
+  const otherSettlementField = (
+    <label className="block text-sm font-medium text-ink-soft">
+      Who gets this charge?
+      <select value={otherSettlement} onChange={(e) => setOtherSettlement(e.target.value as Settlement | '')} className="mt-2 w-full px-3 py-2 border border-line-strong rounded-lg">
+        <option value="">{oneOff ? 'Choose...' : "Landlord (follows the property's bills setting)"}</option>
+        <option value="full">Landlord, settle in full</option>
+        <option value="commission">Landlord, less agency commission</option>
+        <option value="agency">Agency money (not paid to landlord)</option>
+      </select>
+    </label>
+  );
 
   const isBulkMode = formData.tenantId === ALL_TENANTS_ID;
   const selectedPropertyForTenant = properties.find(p => p.id === formData.propertyId);
@@ -222,6 +245,8 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
       setOneAmount(isRent ? invoice.rentAmount : invoice.otherCharges);
       setOneDesc(invoice.otherChargesDescription || '');
     }
+    setRentSettlement(invoice.rentSettlement || 'commission');
+    setOtherSettlement(invoice.otherSettlement || '');
     //const tenant = await database.getTenantById(invoice.tenantId);
     
     setFormData({
@@ -291,7 +316,8 @@ const handleSave = async () => {
         billingMonth: formData.billingMonth,
         dueDate: formData.dueDate,
         otherCharges: formData.otherCharges,
-        otherChargesDescription: formData.otherChargesDescription
+        otherChargesDescription: formData.otherChargesDescription,
+        otherSettlement: otherSettlement || null
       });
 
       if (result.created.length === 0 && result.skipped.length > 0) {
@@ -319,6 +345,8 @@ const handleSave = async () => {
         rentAmount: isRent ? oneAmount : 0,
         otherCharges: isRent ? 0 : oneAmount,
         otherChargesDescription: oneDesc.trim(),
+        rentSettlement: isRent ? rentSettlement : null,
+        otherSettlement: isRent ? null : otherSettlement || null,
         dueDate: formData.dueDate
       };
       let saved: Invoice;
@@ -355,7 +383,9 @@ const handleSave = async () => {
       powerUnitPrice: formData.includePower ? formData.powerUnitPrice : 0,
       otherCharges: formData.otherCharges,
       otherChargesDescription: formData.otherChargesDescription,
-      dueDate: formData.dueDate
+      dueDate: formData.dueDate,
+      rentSettlement,
+      otherSettlement: otherSettlement || null
     };
 
     let savedInvoice: Invoice;
@@ -465,6 +495,7 @@ const handleSave = async () => {
           if (!(oneAmount > 0)) newErrors.rentAmount = 'Amount must be greater than 0';
           if (kind === 'oneoff_other' && !oneDesc.trim()) newErrors.otherCharges = 'Please describe the charge';
           if (!formData.dueDate) newErrors.dueDate = 'Please select a due date';
+          if (kind === 'oneoff_other' && !otherSettlement) newErrors.otherCharges = 'Describe the charge and choose who gets it';
         }
         break;
 
@@ -633,6 +664,7 @@ const handleSave = async () => {
                     className="mt-2 w-full px-3 py-2 border border-line-strong rounded-lg"
                     placeholder={kind === 'oneoff_rent' ? 'e.g. Rent deposit, 10 days pro-rata' : 'e.g. Repairs, penalty, service fee'} />
                 </label>
+                {kind === 'oneoff_rent' ? rentSettlementField : otherSettlementField}
                 {errors.otherCharges && <p className="text-red-500 text-sm">{errors.otherCharges}</p>}
                 <label className="block text-sm font-medium text-ink-soft">
                   Due Date *
@@ -711,6 +743,8 @@ const handleSave = async () => {
               </div>
               <p className="text-ink-subtle text-sm mt-1">Additional monthly charges</p>
             </div>
+
+            {rentSettlementField}
 
             {selectedTenant && (
               <div className="bg-green-50 dark:bg-green-500/10 p-4 rounded-lg">
@@ -951,6 +985,8 @@ const handleSave = async () => {
                 placeholder="e.g., Late payment fee, Maintenance charge, etc."
               />
             </div>
+
+            {otherSettlementField}
 
             <div className="bg-surface-muted p-4 rounded-lg">
               <h4 className="font-medium text-ink-soft mb-2">Common Charges</h4>

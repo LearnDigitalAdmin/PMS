@@ -11,6 +11,7 @@ import { ageingTotal, arrearsAgeing } from '../../services/analytics/ageing.ts';
 import { occupancyRate, vacancyLoss } from '../../services/analytics/occupancy.ts';
 import { collectionRate, rankRollups } from '../../services/analytics/propertyEconomics.ts';
 import RecordPaymentModal from '../payments/RecordPaymentModal';
+import SplitCards from './SplitCards';
 
 export const AgeingBars: React.FC<{ a: ReturnType<typeof arrearsAgeing> }> = ({ a }) => {
   const total = ageingTotal(a); const rows = [['0-30 days', a.d0_30, 'bg-amber-400'], ['31-60', a.d31_60, 'bg-orange-500'], ['61-90', a.d61_90, 'bg-red-500'], ['90+', a.d90p, 'bg-red-700']] as const;
@@ -56,6 +57,7 @@ const AgencyDashboard: React.FC<{ officeId?: string; embedded?: boolean }> = ({ 
         <EmptyState title="No properties yet" hint="Add a property and its units to see your numbers here." action={can('property.create') ? <Link to="/properties" className={btnPrimary}>Add a property</Link> : undefined} />
       ) : (
         <>
+          {accountType === 'agency' && <SplitCards officeId={officeId ?? undefined} />}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <KpiCard label="Collected this month" value={KES(k.collected)} sub={`of ${KES(k.expected)} · ${pct(k.rate)}`} to={`/payments?status=applied`} tone={k.rate >= 0.9 ? 'good' : k.rate >= 0.6 ? 'warn' : 'bad'} />
             <KpiCard label="Total arrears" value={KES(k.arrears)} sub={`${data.tenants.filter((t) => t.balance > 0).length} tenants`} to={`/tenants?status=arrears${scopeQ}`} tone={k.arrears > 0 ? 'bad' : 'good'} />

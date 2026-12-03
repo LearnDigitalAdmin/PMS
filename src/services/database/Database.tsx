@@ -231,7 +231,11 @@ export interface PropertyWithUnits {
 //   updatedAt: string;
 // }
 
+export type Settlement = 'commission' | 'full' | 'agency';
+
 export interface Invoice {
+  rentSettlement?: Settlement | null;
+  otherSettlement?: Settlement | null;
   id: number;
   tenantId: number;
   propertyId: number;
@@ -258,6 +262,8 @@ export interface Invoice {
 }
 
 export interface InvoiceInput {
+  rentSettlement?: Settlement | null;
+  otherSettlement?: Settlement | null;
   id: number; 
   tenantId: number;
   propertyId: number;
@@ -1802,13 +1808,13 @@ async getDashboardData(userId: number, propertyId?: number, month?: string): Pro
       `SELECT
          SUM(MIN(MAX(i.amount_paid, 0), i.total_amount)) AS monthly_revenue,
          SUM(i.arrears) AS total_arrears,
-         SUM(MIN(MAX(i.amount_paid, 0), i.rent_amount)) AS rent_collected,
+         SUM(CASE WHEN COALESCE(i.rent_settlement, 'commission') = 'commission' THEN MIN(MAX(i.amount_paid, 0), i.rent_amount) ELSE 0 END) AS rent_collected,
          COUNT(CASE WHEN i.is_paid = 1 THEN 1 END) AS paid_invoices,
          COUNT(CASE WHEN i.is_paid = 0 THEN 1 END) AS unpaid_invoices
        FROM invoices i
        JOIN tenants t ON t.id = i.tenant_id
        JOIN properties p ON p.id = t.property_id
-       WHERE ${scope} AND t.is_restricted = 0${month ? ' AND i.billing_month = ?' : ''}`,
+       WHERE ${scope} AND t.is_restricted = 0${month ? " AND (CASE WHEN i.billing_month LIKE 'ONCE-%' THEN substr(COALESCE(i.due_date, i.created_at), 1, 7) ELSE i.billing_month END) = ?" : ''}`,
       month ? [...scopeParams, month] : scopeParams
     );
     const invRow = invoiceResult.values?.[0] || {};
@@ -2024,9 +2030,9 @@ async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
       id, tenant_id, property_id, invoice_number, billing_month, rent_amount,
       water_current_reading, water_previous_reading, water_standing_fee, water_unit_price,
       power_current_reading, power_previous_reading, power_unit_price,
-      other_charges, other_charges_description, total_amount, due_date
+      other_charges, other_charges_description, total_amount, due_date, rent_settlement, other_settlement
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   
   const result = await this.db!.run(query, [
@@ -2047,6 +2053,8 @@ async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
     invoice.otherChargesDescription || '',
     invoice.totalAmount || totalAmount,
     invoice.dueDate || null,
+    invoice.rentSettlement || null,
+    invoice.otherSettlement || null,
     //invoice.isPaid
   ]);
 
@@ -2074,6 +2082,7 @@ async createBulkRentInvoices(options: {
   dueDate?: string;
   otherCharges?: number;
   otherChargesDescription?: string;
+  otherSettlement?: Settlement | null;
 }): Promise<{ created: Invoice[]; skipped: { tenantId: number; name: string; reason: string }[] }> {
   const property = await this.getPropertyById(options.propertyId);
   if (!property) {
@@ -2113,6 +2122,7 @@ async createBulkRentInvoices(options: {
         rentAmount: tenant.rentAmount, // Forked from this tenant's own record — never shared across tenants
         otherCharges: options.otherCharges || 0,
         otherChargesDescription: options.otherChargesDescription || '',
+        otherSettlement: options.otherSettlement,
         dueDate: options.dueDate
       });
 
@@ -2504,6 +2514,8 @@ async checkUserLimits(userId: number): Promise<{
       powerUnitPrice: row.power_unit_price,
       otherCharges: row.other_charges,
       otherChargesDescription: row.other_charges_description,
+      rentSettlement: row.rent_settlement ?? null,
+      otherSettlement: row.other_settlement ?? null,
       totalAmount: row.total_amount,
       amountPaid: row.amount_paid,
       arrears: row.arrears,

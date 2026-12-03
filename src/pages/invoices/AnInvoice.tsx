@@ -404,6 +404,8 @@ const handleShare = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary') => 
                 <p className="text-ink-muted">#{invoice.invoiceNumber}</p>
                 <p className="text-sm text-ink-subtle mt-2">
                   Billing Period: {periodLabel(invoice.billingMonth)}
+                  {invoice.rentAmount > 0 && <span className="block text-xs">Rent: {{ commission: 'landlord, less commission', full: 'landlord, in full', agency: 'agency money' }[invoice.rentSettlement || 'commission']}</span>}
+                  {invoice.otherCharges > 0 && <span className="block text-xs">Other charges: {invoice.otherSettlement ? { commission: 'landlord, less commission', full: 'landlord, in full', agency: 'agency money' }[invoice.otherSettlement] : 'landlord (bills setting)'}</span>}
                 </p>
               </div>
               

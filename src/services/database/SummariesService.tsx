@@ -477,7 +477,7 @@ export class SummariesService {
 
     const otherIncomeBreakdown: OtherIncomeRevenue[] = [];
     for (const v of views) {
-      if (v.agent.agentFees > 0) otherIncomeBreakdown.push({ propertyId: v.propertyId, propertyName: v.propertyName, amount: v.agent.agentFees, source: 'Agent fees', description: 'Agreed fees charged to the landlord' });
+      if (v.agent.agentFees > 0) otherIncomeBreakdown.push({ propertyId: v.propertyId, propertyName: v.propertyName, amount: v.agent.agentFees, source: 'Agency fees', description: 'Agreed fees and agency charges collected' });
     }
     for (const e of externalIncomes) {
       const prop = e.propertyId ? properties.find((p) => p.id === e.propertyId) : undefined;
@@ -593,7 +593,7 @@ export class SummariesService {
 
   private async cumulativeNetIncomeBefore(userId: number, filters: SummaryFilters): Promise<number> {
     const first = await database.db!.query(
-      `SELECT MIN(i.billing_month) AS m FROM invoices i JOIN properties p ON p.id = i.property_id WHERE p.user_id = ?`, [userId]);
+      `SELECT MIN((CASE WHEN i.billing_month LIKE 'ONCE-%' THEN substr(COALESCE(i.due_date, i.created_at), 1, 7) ELSE i.billing_month END)) AS m FROM invoices i JOIN properties p ON p.id = i.property_id WHERE p.user_id = ?`, [userId]);
     const start: string | undefined = first.values?.[0]?.m;
     if (!start || start >= filters.month) return 0;
     let total = 0; let month = start;

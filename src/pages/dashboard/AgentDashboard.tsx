@@ -12,6 +12,7 @@ import PaymentsList from '../payments/PaymentsList';
 import RecordPaymentModal from '../payments/RecordPaymentModal';
 import { useRecordsAsPending } from '../payments/paymentModel';
 import { AgeingBars } from './AgencyDashboard';
+import SplitCards from './SplitCards';
 
 const AgentDashboard: React.FC = () => {
   const { me } = useSession(); const { can } = usePermissions(); const pendingMode = useRecordsAsPending(); const [rec, setRec] = useState(false); const caretaker = !can('tenant.edit');
@@ -37,6 +38,7 @@ const AgentDashboard: React.FC = () => {
             {caretaker && <KpiCard label="Pending payments" value={data.payments.filter((p) => p.status === 'pending_approval').length} to="/payments?status=pending_approval" tone="warn" />}
             {caretaker && <KpiCard label="Move-out requests" value={data.moveOuts.filter((m) => m.status === 'pending').length} to="/move-outs" />}
           </div>
+          {!caretaker && <SplitCards />}
           <div className="grid gap-4 lg:grid-cols-2">
             {!caretaker && <Section title="Arrears by age"><AgeingBars a={k.ageing} /></Section>}
             <Section title="Recent payments" action={<Link to="/payments" className="text-xs text-brand-600 hover:underline">All</Link>}>

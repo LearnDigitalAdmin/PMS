@@ -28,7 +28,7 @@ const AccountantDashboard: React.FC = () => {
     const sum = (f: (v: PropertyMonthView) => number) => data.views.reduce((s, v) => s + f(v), 0);
     const t = totalRollups(data.offRoll); const adjust = data.journal.reduce((s, j) => s + j.amount, 0);
     const ageing = data.offRoll.reduce((a, r) => ({ d0_30: a.d0_30 + r.arrearsAgeing.d0_30, d31_60: a.d31_60 + r.arrearsAgeing.d31_60, d61_90: a.d61_90 + r.arrearsAgeing.d61_90, d90p: a.d90p + r.arrearsAgeing.d90p }), { d0_30: 0, d31_60: 0, d61_90: 0, d90p: 0 });
-    return { t, adjust, ageing, rent: sum((v) => v.totals.rentCollected), paystack: sum((v) => v.totals.systemCollected), manual: sum((v) => v.totals.directCollected), cost: sum((v) => v.agent.collectionCost), commission: sum((v) => v.agent.commission), net: sum((v) => v.agent.netCommission), fees: sum((v) => v.agent.agentFees),
+    return { t, adjust, ageing, rent: sum((v) => v.totals.rentCollected), paystack: sum((v) => v.totals.systemCollected), manual: sum((v) => v.totals.directCollected), cost: sum((v) => v.agent.collectionCost), commission: sum((v) => v.agent.commission), net: sum((v) => v.agent.netCommission), fees: sum((v) => v.agent.agentFees), landlords: sum((v) => v.funds.owedToLandlord), agency: sum((v) => v.agent.totalIncome),
       salaries: data.offRoll.reduce((s, r) => s + r.salaryCost, 0), expenses: data.offRoll.reduce((s, r) => s + r.expenses, 0), external: data.journal.filter((j) => j.account === 'external_income').reduce((s, j) => s + j.amount, 0) };
   }, [data]);
 
@@ -58,6 +58,8 @@ const AccountantDashboard: React.FC = () => {
             <KpiCard label="Via Paystack" value={KES(k.paystack)} sub={`Manual ${KES(k.manual)}`} />
             <KpiCard label="Collection cost" value={KES(k.cost)} sub="Cut from commission" />
             <KpiCard label="Arrears" value={KES(k.t.arrears)} tone={k.t.arrears > 0 ? 'bad' : 'good'} />
+            <KpiCard label="Due to landlords" value={KES(k.landlords)} />
+            <KpiCard label="Agency share" value={KES(k.agency)} sub="Net commission + fees and charges" />
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
             <Section title="Consolidated profit and loss">
@@ -78,7 +80,7 @@ const AccountantDashboard: React.FC = () => {
           </Section>
           <Section title="Transcripts by property">
             {data.views.length === 0 ? <EmptyState title="No invoices this month" /> : (
-              <ul className="divide-y divide-line-soft text-sm">{data.views.map((v) => (<li key={v.propertyId} className="flex flex-wrap items-center justify-between gap-2 py-2"><span className="font-medium text-ink">{v.propertyName}</span><span className="tabular-nums text-ink-muted">Billed {KES(v.totals.billed)} · Collected {KES(v.totals.collected)} · Owed to landlord {KES(v.funds.owedToLandlord)}</span></li>))}</ul>
+              <ul className="divide-y divide-line-soft text-sm">{data.views.map((v) => (<li key={v.propertyId} className="flex flex-wrap items-center justify-between gap-2 py-2"><span className="font-medium text-ink">{v.propertyName}</span><span className="tabular-nums text-ink-muted">Billed {KES(v.totals.billed)} · Collected {KES(v.totals.collected)} · Owed to landlord {KES(v.funds.owedToLandlord)} · Agency {KES(v.agent.totalIncome)}</span></li>))}</ul>
             )}
           </Section>
           <Section title="Journal adjustments" action={can('accounting.adjust') ? <button type="button" className={btnPrimary} onClick={() => setAdj(true)}>Add adjustment</button> : undefined}>

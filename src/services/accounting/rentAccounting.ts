@@ -13,13 +13,20 @@
 //     they never earn commission.
 //  6. AGREED COSTS are deducted from the landlord. Each is either the agent's own fee (agent income) or a cost the agent
 //     pays to a third party on the landlord's behalf (money the agent holds and passes on).
+//  8. SETTLEMENT (per invoice, rent and other charges separately): 'commission' = landlord's, commission charged;
+//     'full' = landlord's, no commission; 'agency' = the agency's own money, never in the landlord statement.
+//     Unset: rent is 'commission'; other charges follow the bills toggle with no commission.
 //  7. MONEY ALWAYS BALANCES: money in hand = owed to landlord + owed to third parties + bills kept + overpayments held
 //     + what the agent keeps. `funds.balances` proves it for every result.
 import { rentFeeBreakdown } from './feeSchedule.ts';
 
 // ==================== INPUT ====================
 
+export type Settlement = 'commission' | 'full' | 'agency';
+
 export interface InvoiceFacts {
+  rentSettlement?: Settlement;
+  otherSettlement?: Settlement;
   id: number;
   tenantId: number;
   tenantName: string;
@@ -74,6 +81,10 @@ export interface StatementOptions {
 // ==================== OUTPUT ====================
 
 export interface InvoiceAllocation {
+  commissionBase: number;      // collected money that earns commission
+  pendingBase: number;         // uncollected money that will earn commission
+  agencyCollected: number;     // collected money that belongs to the agency
+  forcedOther: number;         // other charges that go to the landlord whatever the bills toggle says
   invoiceId: number;
   tenantId: number;
   tenantName: string;
@@ -121,7 +132,8 @@ export interface PropertyMonthResult {
     rentBilled: number;
     billsBilled: number;
     collected: number;
-    rentCollected: number;
+    rentCollected: number;          // landlord's rent only
+    agencyCollected: number;
     water: number;
     power: number;
     other: number;
@@ -150,7 +162,8 @@ export interface PropertyMonthResult {
     commission: number;
     collectionCost: number;         // cut from the commission
     netCommission: number;          // commission - collectionCost (can be negative)
-    agentFees: number;              // agreed costs that are the agent's own fee
+    agentFees: number;              // agreed costs that are the agent's own fee, plus agencyCharges
+    agencyCharges: number;          // collected rent/charges marked as the agency's
     totalIncome: number;            // netCommission + agentFees
     costRatioPct: number;           // collectionCost as % of commission (0 when no commission)
   };
@@ -238,16 +251,25 @@ export function allocateInvoice(inv: InvoiceFacts, payments: PaymentFact[], tier
   const systemSettled = Math.min(systemPaid, settled);
   const directSettled = settled - systemSettled;
 
+  const rentSet = inv.rentSettlement ?? 'commission';
+  const otherSet = inv.otherSettlement;
+  const llRent = rentSet === 'agency' ? 0 : rentC;
+  const llOther = otherSet === 'agency' ? 0 : otherC;
+  const agency = (rentC - llRent) + (otherC - llOther);
+  const base = (r: number, o: number) => (rentSet === 'commission' ? r : 0) + (otherSet === 'commission' ? o : 0);
+
   const status: InvoiceAllocation['status'] = settled >= total && total > 0 ? 'paid' : settled > 0 ? 'partial' : 'unpaid';
   return {
     invoiceId: inv.id, tenantId: inv.tenantId, tenantName: inv.tenantName, unit: inv.unit,
     billed: toKes(total), rentBilled: toKes(rent), billsBilled: toKes(water + power + other),
-    paid: toKes(settled), rentCollected: toKes(rentC),
-    water: toKes(waterC), power: toKes(powerC), other: toKes(otherC), billsCollected: toKes(waterC + powerC + otherC),
+    paid: toKes(settled), rentCollected: toKes(llRent),
+    water: toKes(waterC), power: toKes(powerC), other: toKes(llOther), billsCollected: toKes(waterC + powerC + llOther),
+    commissionBase: toKes(base(rentC, otherC)), pendingBase: toKes(base(rent - rentC, other - otherC)),
+    agencyCollected: toKes(agency), forcedOther: toKes(otherSet === 'commission' || otherSet === 'full' ? otherC : 0),
     systemCollected: toKes(systemSettled), directCollected: toKes(directSettled),
     systemReceived: toKes(systemPaid), directReceived: toKes(directPaid),
     collectionCost: toKes(cost), commission: 0,
-    outstanding: toKes(total - settled), outstandingRent: toKes(rent - rentC),
+    outstanding: toKes(total - settled), outstandingRent: toKes(rentSet === 'agency' ? 0 : rent - rentC),
     overpayment: toKes(overpayment), status, estimatedCost: estimated,
   };
 }
@@ -269,7 +291,7 @@ export function buildPropertyMonth(
 
   const rows = invoices.map((inv) => {
     const a = allocateInvoice(inv, byInvoice.get(inv.id) ?? [], opts.tier);
-    a.commission = commissionOn(a.rentCollected, rate);
+    a.commission = commissionOn(a.commissionBase, rate);
     return a;
   });
 
@@ -280,14 +302,17 @@ export function buildPropertyMonth(
   const powerM = sum((r) => r.power);
   const otherM = sum((r) => r.other);
   const billsCollectedM = waterM + powerM + otherM;
+  const agencyM = sum((r) => r.agencyCollected);
+  const forcedOtherM = sum((r) => r.forcedOther);
+  const commissionBaseM = sum((r) => r.commissionBase);
   const systemM = sum((r) => r.systemCollected);
   const directM = sum((r) => r.directCollected);
   const costM = sum((r) => r.collectionCost);
   const overpayM = sum((r) => r.overpayment);
   const outstandingRentM = sum((r) => r.outstandingRent);
 
-  const commissionM = percentOf(rentCollectedM, rate);
-  const pendingCommissionM = percentOf(outstandingRentM, rate);
+  const commissionM = percentOf(commissionBaseM, rate);
+  const pendingCommissionM = percentOf(sum((r) => r.pendingBase), rate);
 
   // ---- landlord statement ----
   const lines: StatementLine[] = [];
@@ -295,12 +320,13 @@ export function buildPropertyMonth(
   if (opts.includeBills) {
     if (waterM > 0) lines.push({ key: 'water', label: 'Water charges collected', amount: toKes(waterM), kind: 'income', type: 'water' });
     if (powerM > 0) lines.push({ key: 'power', label: 'Power charges collected', amount: toKes(powerM), kind: 'income', type: 'power' });
-    if (otherM > 0) lines.push({ key: 'other', label: 'Other charges collected', amount: toKes(otherM), kind: 'income', type: 'other' });
   }
+  const landlordOtherM = opts.includeBills ? otherM : forcedOtherM;
+  if (landlordOtherM > 0) lines.push({ key: 'other', label: 'Other charges collected', amount: toKes(landlordOtherM), kind: 'income', type: 'other' });
   const credits = (opts.extraCredits ?? []).filter((c) => toMinor(c.amount) > 0);
   credits.forEach((c, i) => lines.push({ key: `credit-${i}`, label: c.description, amount: toKes(toMinor(c.amount)), kind: 'income', type: 'credit' }));
   if (rate > 0) {
-    lines.push({ key: 'commission', label: `Agent commission (${trimPct(rate)}% of rent collected)`, amount: toKes(commissionM), kind: 'deduction', type: 'commission' });
+    lines.push({ key: 'commission', label: `Agent commission (${trimPct(rate)}% of ${commissionBaseM === rentCollectedM ? 'rent collected' : 'commissionable collections'})`, amount: toKes(commissionM), kind: 'deduction', type: 'commission' });
   }
   const costs = (opts.agreedCosts ?? []).filter((c) => toMinor(c.amount) > 0);
   costs.forEach((c, i) => lines.push({ key: `agreed-${i}`, label: c.description, amount: toKes(toMinor(c.amount)), kind: 'deduction', type: 'agreed', retainedByAgent: c.retainedByAgent }));
@@ -319,8 +345,8 @@ export function buildPropertyMonth(
   const systemReceivedM = sum((r) => r.systemReceived) - costM;
   const directReceivedM = sum((r) => r.directReceived);
   const inHandM = systemReceivedM + directReceivedM + creditsM;
-  const billsKeptM = opts.includeBills ? 0 : billsCollectedM;
-  const agentKeepsM = netCommissionM + agentFeesM;
+  const billsKeptM = opts.includeBills ? 0 : billsCollectedM - forcedOtherM;
+  const agentKeepsM = netCommissionM + agentFeesM + agencyM;
   const balances = inHandM === netPayableM + thirdPartyM + billsKeptM + overpayM + agentKeepsM;
 
   const warnings: string[] = [];
@@ -336,7 +362,7 @@ export function buildPropertyMonth(
     invoices: rows,
     totals: {
       billed: toKes(sum((r) => r.billed)), rentBilled: toKes(sum((r) => r.rentBilled)), billsBilled: toKes(sum((r) => r.billsBilled)),
-      collected: toKes(rentCollectedM + billsCollectedM), rentCollected: toKes(rentCollectedM),
+      collected: toKes(rentCollectedM + billsCollectedM + agencyM), rentCollected: toKes(rentCollectedM), agencyCollected: toKes(agencyM),
       water: toKes(waterM), power: toKes(powerM), other: toKes(otherM), billsCollected: toKes(billsCollectedM),
       systemCollected: toKes(systemM), directCollected: toKes(directM),
       outstanding: toKes(sum((r) => r.outstanding)), outstandingRent: toKes(outstandingRentM), overpayment: toKes(overpayM),
@@ -347,7 +373,7 @@ export function buildPropertyMonth(
     statement: { lines, income: toKes(incomeM), deductions: toKes(deductionsM), netPayable: toKes(netPayableM) },
     agent: {
       commission: toKes(commissionM), collectionCost: toKes(costM), netCommission: toKes(netCommissionM),
-      agentFees: toKes(agentFeesM), totalIncome: toKes(netCommissionM + agentFeesM),
+      agentFees: toKes(agentFeesM + agencyM), agencyCharges: toKes(agencyM), totalIncome: toKes(netCommissionM + agentFeesM + agencyM),
       costRatioPct: commissionM > 0 ? Math.round((costM / commissionM) * 10000) / 100 : 0,
     },
     funds: {

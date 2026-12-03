@@ -395,9 +395,10 @@ export class ReportsDatabase {
     // The legacy columns hold what is IN the landlord's statement (the viewer and the PDF add them up): bills only when the bills
     // switch is on, and the agent's extra credits under "other". The true collected figures live in the v2 columns below.
     const credits = view.statement.lines.filter((l) => l.type === 'credit').reduce((s, l) => s + l.amount, 0);
-    const water = view.includeBills ? t.water : 0;
-    const power = view.includeBills ? t.power : 0;
-    const other = Math.round(((view.includeBills ? t.other : 0) + credits) * 100) / 100;
+    const lineAmount = (type: string) => view.statement.lines.find((l) => l.type === type)?.amount ?? 0;
+    const water = lineAmount('water');
+    const power = lineAmount('power');
+    const other = Math.round((lineAmount('other') + credits) * 100) / 100;
     const values = [
       meta.landlordName, meta.landlordContact, view.commissionRatePct, t.rentCollected, water, power, other,
       view.statement.deductions, view.agent.commission, view.statement.netPayable, meta.notes,
@@ -589,8 +590,8 @@ export class ReportsDatabase {
     try {
       const property = await database.getPropertyById(propertyId);
       if (!property || property.isRestricted) return false;
-      const invoices = await database.getInvoices({ propertyId, billingMonth });
-      return invoices.length > 0;
+      const view = await accountingService.getPropertyMonth(propertyId, billingMonth); // includes one-off invoices
+      return (view?.invoices.length ?? 0) > 0;
     } catch (error) {
       console.error('[Transcript] Error checking availability:', error);
       return false;
