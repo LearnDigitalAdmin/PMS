@@ -29,6 +29,16 @@ export function codeFor(key: string, f: ReceiptFacts): string {
   let s = ''; for (let i = 0; i < 12; i++) s += ALPHABET[d[i] % ALPHABET.length];
   return `PYR-${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}`;
 }
+/**
+ * Forgiving input: any case, with/without the PYR prefix, with/without dashes, spaces or other separators.
+ * Returns the canonical PYR-XXXX-XXXX-XXXX or null. (Codes never contain 0, O, 1, I or L.)
+ */
+export function normalizeCode(raw: unknown): string | null {
+  let s = String(raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (s.length === 15 && s.startsWith('PYR')) s = s.slice(3);
+  if (!/^[2-9A-HJKMNP-Z]{12}$/.test(s)) return null;
+  return `PYR-${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
+}
 export const isCode = (c: string): boolean => /^PYR-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/.test(c);
 
 export function safeEqual(a: string, b: string): boolean {

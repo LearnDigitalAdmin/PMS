@@ -7,7 +7,8 @@ import chromium from '@sparticuz/chromium';
 import puppeteer, { type Browser } from 'puppeteer-core';
 import QRCode from 'qrcode';
 import { BUNDLE_SECRETS, bundleSecret } from '../secretsBundle';
-import { codeFor, esc, isCode, maskName, safeEqual, sha256, sign, type ReceiptFacts } from './receiptCore';
+import { getStorage } from 'firebase-admin/storage';
+import { codeFor, esc, maskName, normalizeCode, safeEqual, sha256, sign, type ReceiptFacts } from './receiptCore';
 import { receiptHtml, type ReceiptBrand } from './receiptHtml';
 
 const SIGNING_KEY = bundleSecret('RECEIPT_SIGNING_KEY'); // add this key to the app-secrets-bundle JSON
@@ -87,8 +88,14 @@ export async function issueReceipt(uid: string, d: any): Promise<{ code: string;
   });
   const pdf = await htmlToPdf(html);
 
+  const pdfPath = `receipts/${uid}/${code}.pdf`;   // kept so the public verify page can offer the download
+  if (!snap.exists || !snap.data()?.pdfPath) {
+    await getStorage().bucket().file(pdfPath).save(pdf, { contentType: 'application/pdf' });
+  }
   if (!snap.exists) {
-    await ref.create({ facts, signature, pdfSha256: sha256(pdf), issuerUid: uid, issuerName: brand.displayName, issuedAt: FieldValue.serverTimestamp(), revoked: false });
+    await ref.create({ facts, signature, pdfSha256: sha256(pdf), pdfPath, issuerUid: uid, issuerName: brand.displayName, issuedAt: FieldValue.serverTimestamp(), revoked: false });
+  } else if (!snap.data()?.pdfPath) {
+    await ref.update({ pdfPath });
   }
   return { code, filename: `Receipt_${code}.pdf`, pdf };
 }
@@ -104,27 +111,36 @@ export const generatePaymentReceipt = onCall({
 const page = (title: string, body: string, ok: boolean) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
 <style>body{font-family:Arial,sans-serif;background:#f4f5f7;margin:0;padding:24px;color:#17191f}.c{max-width:460px;margin:8vh auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 2px 14px #0001}
 h1{font-size:20px;margin:0 0 6px;color:${ok ? '#15803d' : '#b91c1c'}}.r{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #eee;font-size:14px}.r span{color:#6b7280}p{color:#6b7280;font-size:12px;line-height:1.5}
-input{width:100%;padding:11px;border:1px solid #ccc;border-radius:8px;font-size:15px;box-sizing:border-box;margin:8px 0}button{padding:11px 16px;border:0;border-radius:8px;background:#7A3E8E;color:#fff;font-size:15px}</style></head><body><div class="c">${body}</div></body></html>`;
+input{width:100%;padding:11px;border:1px solid #ccc;border-radius:8px;font-size:15px;box-sizing:border-box;margin:8px 0}a.b{display:inline-block;margin-top:14px;text-decoration:none}a.b,button{padding:11px 16px;border:0;border-radius:8px;background:#7A3E8E;color:#fff;font-size:15px}</style></head><body><div class="c">${body}</div></body></html>`;
 
 export const verifyReceipt = onRequest({
   region: 'europe-west1', memory: '256MiB', timeoutSeconds: 15, invoker: 'public', secrets: BUNDLE_SECRETS,
 }, async (req, res) => {
   res.set('X-Robots-Tag', 'noindex, nofollow').set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
-  const code = str(req.query.c || req.path.replace(/^\//, ''), 30).toUpperCase();
-  if (!code) { res.type('html').send(page('Verify receipt', `<h1 style="color:#17191f">Verify a receipt</h1><p>Enter the code printed on the receipt.</p><form method="get"><input name="c" placeholder="PYR-XXXX-XXXX-XXXX" autocomplete="off"><button>Verify</button></form>`, true)); return; }
+  const rawCode = str(req.query.c || req.path.replace(/^\//, ''), 40);
+  const code = normalizeCode(rawCode) || '';
+  if (!rawCode) { res.type('html').send(page('Verify receipt', `<h1 style="color:#17191f">Verify a receipt</h1><p>Enter the code printed on the receipt.</p><form method="get"><input name="c" placeholder="PYR-XXXX-XXXX-XXXX" autocomplete="off"><button>Verify</button></form>`, true)); return; }
   const fail = (m: string) => res.status(404).type('html').send(page('Not verified', `<h1>Not verified</h1><p>${esc(m)}</p>`, false));
-  if (!isCode(code)) { fail('That code is not in the right format.'); return; }
+  if (!code) { fail('That code is not valid. It has 12 letters and numbers (e.g. PYR-4QZJ-8JMY-FHNJ); the letters O, I, L and the digits 0, 1 are never used. Check it and try again.'); return; }
   const snap = await getFirestore().collection('receiptRegistry').doc(code).get();
   if (!snap.exists) { fail('No receipt with this code was issued. Treat the document as unverified.'); return; }
   const r = snap.data()!, f = r.facts as ReceiptFacts;
   const intact = safeEqual(sign(SIGNING_KEY.value(), f), String(r.signature)) && codeFor(SIGNING_KEY.value(), f) === code;
   if (!intact) { fail('This record failed its integrity check.'); return; }
   if (r.revoked) { fail('This receipt was revoked by the issuer.'); return; }
+  const canDownload = typeof r.pdfPath === 'string' && r.pdfPath.startsWith('receipts/');
+  if (req.query.dl === '1' && canDownload) {
+    try {
+      const [buf] = await getStorage().bucket().file(r.pdfPath).download();
+      res.set('Content-Type', 'application/pdf').set('Content-Disposition', `attachment; filename="Receipt_${code}.pdf"`).send(buf);
+    } catch { fail('The receipt file is not available right now. Please try again later.'); }
+    return;
+  }
   const row = (k: string, v: string) => `<div class="r"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
   res.type('html').send(page('Receipt verified', `<h1>&#10003; Genuine receipt</h1><p>Compare every line below with your receipt. If any differs, it has been altered.</p>
 ${row('Code', code)}${row('Amount', `${f.currency} ${Number(f.amount).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`)}${row('Paid on', fmtDate(f.paidAt))}
 ${row('Received from', maskName(f.payerName))}${row('Property', f.propertyName)}${row('Invoice', f.invoiceNumber)}${row('Method', f.method || '-')}${row('Issued by', String(r.issuerName || ''))}
-${row('Issued on', fmtDate(r.issuedAt.toDate().toISOString()))}`, true));
+${row('Issued on', fmtDate(r.issuedAt.toDate().toISOString()))}${canDownload ? `<a class="b" href="?c=${code}&dl=1">Download receipt (PDF)</a>` : ''}`, true));
 });
 
 
