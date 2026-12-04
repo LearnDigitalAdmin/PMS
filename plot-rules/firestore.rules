@@ -158,7 +158,9 @@ service cloud.firestore {
           'storageType', 'storageCapBytes', 'landlordCode',
           'cyberId', 'firebaseAuthUid', 'creationType',
           // multi-user: server-written only (Cloud Functions)
-          'accountType', 'entitlements', 'multiUser', 'hoConfirmedAt', 'hoAdminUid', 'memberCounts'
+          'accountType', 'entitlements', 'multiUser', 'hoConfirmedAt', 'hoAdminUid', 'memberCounts',
+          // plan administration: set by the top desk through the server only
+          'customPlatformPct', 'customPlanPrice'
         ])
         && (!changed.hasAny(['tier'])      || request.resource.data.tier == 'free')
         && (!changed.hasAny(['type'])      || request.resource.data.type == 'free')
@@ -178,7 +180,7 @@ service cloud.firestore {
         && !('subscriptionExpiry' in request.resource.data)
         && !('landlordCode' in request.resource.data)
         && !('cyberId' in request.resource.data)
-        && !request.resource.data.keys().hasAny(['accountType', 'entitlements', 'multiUser', 'hoConfirmedAt', 'hoAdminUid', 'memberCounts']);
+        && !request.resource.data.keys().hasAny(['accountType', 'entitlements', 'multiUser', 'hoConfirmedAt', 'hoAdminUid', 'memberCounts', 'customPlatformPct', 'customPlanPrice']);
     }
 
     // The password hash is a device-local secret (offline sign-in). A client may never write one, but may

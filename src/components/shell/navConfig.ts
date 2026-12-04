@@ -27,6 +27,7 @@ const DEFS: Def[] = [
   { path: '/profile', icon: UserIcon, label: 'Profile', color: 'green', show: (c) => c.can('billing.manage') },
   { path: '/settings', icon: SettingsIcon, label: 'Settings', color: 'indigo', show: (c) => c.can('billing.manage') || c.can('office.ownPaystack') },
   { path: '/compliance', icon: FileCheck2, label: 'Compliance', color: 'green', sidebarOnly: true, show: (c) => c.can('compliance.use') },
+  { path: '/verify-receipt', icon: FileCheck2, label: 'Verify receipt', color: 'green', sidebarOnly: true, show: () => true },
   { path: '/desk-requests', icon: LifeBuoy, label: 'Support desk', color: 'green', sidebarOnly: true, show: (c) => c.can('desk.link') },
 ];
 

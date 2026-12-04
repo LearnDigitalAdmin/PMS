@@ -117,10 +117,13 @@ export const verifyReceipt = onRequest({
   region: 'europe-west1', memory: '256MiB', timeoutSeconds: 15, invoker: 'public', secrets: BUNDLE_SECRETS,
 }, async (req, res) => {
   res.set('X-Robots-Tag', 'noindex, nofollow').set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+  const json = req.query.format === 'json';   // for the in-app verify screens (Plot Yangu, Desk); same checks, machine-readable
+  if (json) res.set('Access-Control-Allow-Origin', '*');
   const rawCode = str(req.query.c || req.path.replace(/^\//, ''), 40);
   const code = normalizeCode(rawCode) || '';
+  if (json && !rawCode) { res.status(400).json({ ok: false, message: 'Enter the receipt code.' }); return; }
   if (!rawCode) { res.type('html').send(page('Verify receipt', `<h1 style="color:#17191f">Verify a receipt</h1><p>Enter the code printed on the receipt.</p><form method="get"><input name="c" placeholder="PYR-XXXX-XXXX-XXXX" autocomplete="off"><button>Verify</button></form>`, true)); return; }
-  const fail = (m: string) => res.status(404).type('html').send(page('Not verified', `<h1>Not verified</h1><p>${esc(m)}</p>`, false));
+  const fail = (m: string) => json ? res.status(404).json({ ok: false, message: m }) : res.status(404).type('html').send(page('Not verified', `<h1>Not verified</h1><p>${esc(m)}</p>`, false));
   if (!code) { fail('That code is not valid. It has 12 letters and numbers (e.g. PYR-4QZJ-8JMY-FHNJ); the letters O, I, L and the digits 0, 1 are never used. Check it and try again.'); return; }
   const snap = await getFirestore().collection('receiptRegistry').doc(code).get();
   if (!snap.exists) { fail('No receipt with this code was issued. Treat the document as unverified.'); return; }
@@ -134,6 +137,12 @@ export const verifyReceipt = onRequest({
       const [buf] = await getStorage().bucket().file(r.pdfPath).download();
       res.set('Content-Type', 'application/pdf').set('Content-Disposition', `attachment; filename="Receipt_${code}.pdf"`).send(buf);
     } catch { fail('The receipt file is not available right now. Please try again later.'); }
+    return;
+  }
+  if (json) {
+    res.json({ ok: true, code, amount: Number(f.amount), currency: f.currency, paidAt: f.paidAt, payer: maskName(f.payerName), property: f.propertyName,
+      invoice: f.invoiceNumber, method: f.method || '', issuedBy: String(r.issuerName || ''), issuedAt: r.issuedAt.toDate().toISOString(),
+      downloadUrl: canDownload ? `${VERIFY_URL}?c=${code}&dl=1` : null });
     return;
   }
   const row = (k: string, v: string) => `<div class="r"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;

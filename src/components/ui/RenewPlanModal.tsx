@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { Capacitor } from '@capacitor/core';
 import { CalendarClock, CheckCircle2, Crown, Loader2, Phone, RefreshCw, X } from 'lucide-react';
@@ -17,6 +17,7 @@ const PLAN_LABEL: Record<string, string> = {
   business: 'Business',
   pro: 'Professional',
   enterprise: 'Enterprise',
+  custom: 'Custom',
 };
 const CYCLE_DAYS = { monthly: 30, annual: 365 } as const;
 type Cycle = keyof typeof CYCLE_DAYS;
@@ -47,8 +48,9 @@ const RenewPlanModal: React.FC<RenewPlanModalProps> = ({ isOpen, onClose, mode, 
   const isWeb = Capacitor.getPlatform() === 'web';
   const tier = String(currentTier || '').toLowerCase();
   const currentRank = PLAN_ORDER.indexOf(tier as (typeof PLAN_ORDER)[number]);
-  const canRenew = mode === 'renew' && currentRank >= 0;
-  const upgradeTiers = useMemo(() => PLAN_ORDER.filter((_, i) => i > currentRank), [currentRank]);
+  const isCustom = tier === 'custom';   // negotiated plan: renewable by the owner, price set by Samuhia (users/{id}.customPlanPrice, server-written)
+  const canRenew = mode === 'renew' && (currentRank >= 0 || isCustom);
+  const upgradeTiers = useMemo(() => (isCustom ? [] : PLAN_ORDER.filter((_, i) => i > currentRank)), [currentRank, isCustom]);
 
   const [tab, setTab] = useState<'renew' | 'upgrade'>(canRenew ? 'renew' : 'upgrade');
   const [cycle, setCycle] = useState<Cycle>('monthly');
@@ -88,6 +90,11 @@ const RenewPlanModal: React.FC<RenewPlanModalProps> = ({ isOpen, onClose, mode, 
           const data = d.data() as { price?: number; name?: string };
           if (typeof data.price === 'number') map[d.id] = { price: data.price, name: data.name };
         });
+        if (isCustom && user?.id) {
+          const cp = (await getDoc(doc(db, 'users', String(user.id)))).get('customPlanPrice') as { monthly?: number; annual?: number } | undefined;
+          if (typeof cp?.monthly === 'number') map.custom_monthly = { price: cp.monthly };
+          if (typeof cp?.annual === 'number') map.custom_annual = { price: cp.annual };
+        }
         if (!cancelled) setPrices(map);
       } catch (e) {
         console.error('RenewPlanModal: could not load plan prices', e);

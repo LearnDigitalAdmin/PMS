@@ -14,6 +14,7 @@ import Properties from './pages/properties/PropertyList';
 import Profile from './pages/Profile';
 import Settings from './pages/settings/Settings';
 import DeskRequests from './pages/desk/DeskRequests';
+import VerifyReceiptPanel from './components/ui/VerifyReceiptPanel';
 import ComplianceReports from './pages/compliance/ComplianceReports';
 import type { User } from './services/database/Database';
 
@@ -707,6 +708,7 @@ const ShellRouter: React.FC = () => {
         <Route path="/payments" element={<Guard any={['payment.viewLog', 'payment.viewMini']}><Lazy><PaymentsHub /></Lazy></Guard>} />
         <Route path="/settings" element={<Guard any={['billing.manage', 'office.ownPaystack']}><Lazy><Settings /></Lazy></Guard>} />
         <Route path="/compliance" element={<Guard any={['compliance.use']}><Lazy><ComplianceReports /></Lazy></Guard>} />
+        <Route path="/verify-receipt" element={<Lazy><VerifyReceiptPanel /></Lazy>} />
         <Route path="/desk-requests" element={<Guard any={['desk.link']}><Lazy><DeskRequests /></Lazy></Guard>} />
         <Route path="/offices" element={<Guard any={['office.manage']}><Lazy><Offices /></Lazy></Guard>} />
         <Route path="/offices/:officeId" element={<Guard any={['office.manage']}><Lazy><OfficeDetail /></Lazy></Guard>} />

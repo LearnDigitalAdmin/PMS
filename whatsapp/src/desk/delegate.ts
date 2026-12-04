@@ -17,11 +17,20 @@ import { MAX_UNITS_PER_PROPERTY, validateUnitSpecs, type UnitSpec } from "./unit
 
 /** apiVersion 1 actions keep working untouched; the V2 actions (multi-user) exist so DESK never writes users/{asset}/... itself. */
 export const DELEGATE_ACTIONS = ["entity_info", "validate_records", "commit_records", "schedule_sms", "send_sms_now", "run_report", "export_data", "list_tenants", "compliance_report",
-  "upsert_property", "create_tenant", "update_tenant", "delete_tenant", "create_invoice", "attach_invoice_pdf"] as const;
-export const V2_ACTIONS: ReadonlySet<string> = new Set(["upsert_property", "create_tenant", "update_tenant", "delete_tenant", "create_invoice", "attach_invoice_pdf"]);
+  "upsert_property", "create_tenant", "update_tenant", "delete_tenant", "create_invoice", "attach_invoice_pdf",
+  "get_plan", "set_plan", "list_offices", "list_members"] as const;
+export const V2_ACTIONS: ReadonlySet<string> = new Set(["get_plan", "set_plan", "list_offices", "list_members", "upsert_property", "create_tenant", "update_tenant", "delete_tenant", "create_invoice", "attach_invoice_pdf"]);
 export const API_VERSION = 2;
 /** Optional on EVERY action (apiVersion 2). Without it the desk acts at HO scope only. */
 export interface DeskScope { officeId?: string; propertyId?: string }
+export const PLAN_TIERS = ["free", "solo", "business", "pro", "enterprise", "custom"] as const;
+export interface PlanState {
+  tier: string; expiry: string | null; entitlements: { maxStaff?: number; maxOffices?: number; maxAgents?: number; maxAccountants?: number } | null;
+  customPlatformPct: number | null; customPlanPrice: { monthly: number; annual: number } | null; accountType: string | null;
+}
+export interface PlanWrite { tier: string; expiry?: string | null; entitlements?: PlanState["entitlements"]; customPlatformPct?: number | null; customPlanPrice?: PlanState["customPlanPrice"] }
+export interface OfficeSummary { id: string; name: string; code: string; status: string; adminUid: string }
+export interface MemberSummary { uid: string; role: string; officeId: string; status: string; name: string; phone: string }
 export interface OfficeRec { id: string; code: string; status: string; smsTokenPolicy: "shared" | { monthlyCap: number } }
 export type DelegateAction = typeof DELEGATE_ACTIONS[number];
 export type DelegateResponse<T> = { ok: true; result: T } | { ok: false; error: { code: string; message: string } };
@@ -55,6 +64,11 @@ export interface DelegateStore {
   /** Create-only: a tenant document that already exists is left untouched and reported back in `existing`. Every document is Stamped (contract 2). */
   createTenants(uid: string, tenants: NewTenant[], ctx: StampCtx): Promise<{ created: string[]; existing: string[] }>;
   findOffice(uid: string, officeId: string): Promise<OfficeRec | null>;
+  /** Plan administration (top desk only). Optional so older fakes keep compiling; the actions refuse when missing. */
+  getPlan?(uid: string): Promise<PlanState>;
+  setPlan?(uid: string, p: PlanWrite): Promise<PlanState>;
+  listOffices?(uid: string): Promise<OfficeSummary[]>;
+  listMembers?(uid: string): Promise<MemberSummary[]>;
   /** V2: counters-allocated ids, stamped, scoped. Pure Firestore; every rule is decided in delegate.ts before these are called. */
   upsertProperty(uid: string, p: PropertyWrite, ctx: WriteCtx): Promise<{ propertyId: number; ownerId: string; created: boolean; units: number }>;
   createTenant(uid: string, t: TenantWrite, ctx: WriteCtx): Promise<{ tenantId: number; unitNumber: string }>;
@@ -154,7 +168,7 @@ function parseRequest(body: unknown): Parsed {
   return { action, entityCode, agentCode, requestId, payload: payload as Record<string, unknown>, apiVersion: apiVersion as 1 | 2, scope };
 }
 
-const EFFECTFUL: ReadonlySet<DelegateAction> = new Set(["commit_records", "schedule_sms", "send_sms_now", "export_data", "compliance_report", ...V2_ACTIONS] as DelegateAction[]);
+const EFFECTFUL: ReadonlySet<DelegateAction> = new Set(["commit_records", "schedule_sms", "send_sms_now", "export_data", "compliance_report", ...V2_ACTIONS].filter((a) => a !== "get_plan" && a !== "list_offices" && a !== "list_members") as DelegateAction[]);
 
 export async function handleDelegate(deps: DelegateDeps, body: unknown): Promise<DelegateResponse<unknown>> {
   let req: Parsed;
@@ -231,12 +245,42 @@ export async function scopeOf(deps: DelegateDeps, l: Landlord, scope: DeskScope)
 }
 const inScope = <T extends { propertyId: string }>(sc: Scoped, rows: T[]): T[] => rows.filter((r) => sc.allowed.has(String(r.propertyId)));
 
+const PLAN_ACTIONS: ReadonlySet<string> = new Set(["get_plan", "set_plan", "list_offices", "list_members"]);
+const num0 = (v: unknown, max: number, what: string): number | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > max) throw new DeskError("invalid_argument", `${what} must be a whole number from 0 to ${max}`);
+  return n;
+};
+/** Pure: validates a set_plan payload. Custom plans need a price, a fee cut (0-5%, 2 dp) and numbers; expiry is a future date. */
+export function parsePlanWrite(payload: Record<string, unknown>, nowMs: number): PlanWrite {
+  const tier = String(payload.tier ?? "").trim().toLowerCase();
+  if (!(PLAN_TIERS as readonly string[]).includes(tier)) throw new DeskError("invalid_argument", `tier must be one of ${PLAN_TIERS.join(", ")}`);
+  let expiry: string | null | undefined;
+  if (payload.expiry === null) expiry = null;
+  else if (payload.expiry !== undefined) {
+    const t = Date.parse(String(payload.expiry));
+    if (!Number.isFinite(t)) throw new DeskError("invalid_argument", "expiry must be a date");
+    if (t < nowMs - 86_400_000) throw new DeskError("invalid_argument", "expiry is in the past");
+    expiry = new Date(t).toISOString();
+  }
+  if (tier !== "custom") return { tier, expiry };
+  const pct = Number(payload.customPlatformPct);
+  if (!Number.isFinite(pct) || pct < 0 || pct > 5 || Math.round(pct * 100) !== pct * 100) throw new DeskError("invalid_argument", "customPlatformPct must be 0 to 5 with at most 2 decimals");
+  const pr = (payload.customPlanPrice ?? {}) as Record<string, unknown>;
+  const monthly = Number(pr.monthly), annual = Number(pr.annual);
+  if (!(monthly > 0 && annual > 0) || monthly > 10_000_000 || annual > 10_000_000) throw new DeskError("invalid_argument", "customPlanPrice needs monthly and annual KES amounts");
+  const e = (payload.entitlements ?? {}) as Record<string, unknown>;
+  const entitlements = { maxStaff: num0(e.maxStaff, 1000, "maxStaff"), maxOffices: num0(e.maxOffices, 100, "maxOffices"), maxAgents: num0(e.maxAgents, 5000, "maxAgents"), maxAccountants: num0(e.maxAccountants, 500, "maxAccountants") };
+  return { tier, expiry, customPlatformPct: pct, customPlanPrice: { monthly: Math.round(monthly * 100) / 100, annual: Math.round(annual * 100) / 100 }, entitlements };
+}
+
 async function run(deps: DelegateDeps, l: Landlord, req: Parsed): Promise<unknown> {
   const { store } = deps;
   const entityKey = `pms:${l.code}`;
   const audit = (action: string, meta: Record<string, unknown>) =>
     store.audit({ action: `pms.delegate.${action}`, entityKey, agentCode: req.agentCode, requestId: req.requestId, meta: { ...meta, ...(req.scope.officeId ? { officeId: req.scope.officeId } : {}), ...(req.scope.propertyId ? { propertyId: req.scope.propertyId } : {}) } });
-  const sc = req.action === "entity_info" ? null : await scopeOf(deps, l, req.scope);
+  const sc = (req.action === "entity_info" || PLAN_ACTIONS.has(req.action)) ? null : await scopeOf(deps, l, req.scope);
   const wctx = (prop?: PropertyRec | null): WriteCtx => {
     const officeId = prop ? officeOf(prop) : sc!.officeId;
     return { agentCode: req.agentCode, actor: deskActor(req.agentCode, officeId), officeId, assignedAgentUids: prop?.assignedAgentUids ?? [], officeCode: sc!.office?.code ?? null };
@@ -252,6 +296,22 @@ async function run(deps: DelegateDeps, l: Landlord, req: Parsed): Promise<unknow
       };
       await audit("entity_info", {});
       return out;
+    }
+
+    case "get_plan": case "list_offices": case "list_members": {
+      const fn = req.action === "get_plan" ? deps.store.getPlan : req.action === "list_offices" ? deps.store.listOffices : deps.store.listMembers;
+      if (!fn) throw new DeskError("failed_precondition", "Not available");
+      const r = await (fn as (uid: string) => Promise<unknown>).call(deps.store, l.uid);
+      return req.action === "get_plan" ? r : { items: r };
+    }
+    case "set_plan": {
+      if (req.agentCode !== DESK_TOP_CODE) throw new DeskError("permission_denied", "Only the top desk can change a plan");
+      if (!deps.store.setPlan) throw new DeskError("failed_precondition", "Not available");
+      const w = parsePlanWrite(req.payload, deps.now());
+      const before = deps.store.getPlan ? await deps.store.getPlan(l.uid) : null;
+      const after = await deps.store.setPlan(l.uid, w);
+      await audit("set_plan", { from: before ? { tier: before.tier, expiry: before.expiry } : null, to: { tier: after.tier, expiry: after.expiry, pct: after.customPlatformPct } });
+      return after;
     }
 
     case "validate_records": {

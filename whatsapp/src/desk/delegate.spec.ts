@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handleDelegate, fingerprintOf, type ReportsPort, type ClaimResult, type DelegateDeps, type DelegateResponse, type DelegateStore, type Landlord, type ScheduleDoc, type SmsPort } from "./delegate";
+import { handleDelegate, fingerprintOf, parsePlanWrite, type ReportsPort, type ClaimResult, type DelegateDeps, type DelegateResponse, type DelegateStore, type Landlord, type ScheduleDoc, type SmsPort } from "./delegate";
 import type { NewTenant } from "./tenantRules";
 
 // ---- test doubles (test file only) ----
@@ -263,4 +263,20 @@ test("compliance_report: bad input and report-engine refusals become desk errors
   w.deps.reports = undefined;
   const off = await call(w, { action: "compliance_report", payload: { dryRun: true } });
   assert.ok(!off.ok && off.error.code === "not_found");
+});
+
+test("parsePlanWrite accepts a custom plan with fee cut, price and limits", () => {
+  const now = Date.parse("2026-12-04T00:00:00Z");
+  const w = parsePlanWrite({ tier: "custom", customPlatformPct: 1.25, customPlanPrice: { monthly: 5000, annual: 50000 }, entitlements: { maxOffices: 5 }, expiry: "2027-01-01" }, now);
+  assert.equal(w.customPlatformPct, 1.25); assert.equal(w.entitlements?.maxOffices, 5); assert.ok(String(w.expiry).startsWith("2027-01-01"));
+});
+test("parsePlanWrite refuses bad fee cuts, missing price, unknown tier, past expiry; non-custom drops custom fields", () => {
+  const now = Date.parse("2026-12-04T00:00:00Z");
+  const ok = { tier: "custom", customPlatformPct: 1, customPlanPrice: { monthly: 1, annual: 1 } };
+  assert.throws(() => parsePlanWrite({ ...ok, customPlatformPct: 5.01 }, now));
+  assert.throws(() => parsePlanWrite({ ...ok, customPlatformPct: 1.234 }, now));
+  assert.throws(() => parsePlanWrite({ tier: "custom", customPlatformPct: 1 }, now));
+  assert.throws(() => parsePlanWrite({ tier: "gold" }, now));
+  assert.throws(() => parsePlanWrite({ tier: "pro", expiry: "2020-01-01" }, now));
+  assert.deepEqual(parsePlanWrite({ tier: "pro", customPlatformPct: 0.1 }, now), { tier: "pro", expiry: undefined });
 });

@@ -4,7 +4,7 @@ import { FieldValue, type DocumentSnapshot, type Firestore } from "firebase-admi
 import { getStorage } from "firebase-admin/storage";
 import { DESK } from "./constants";
 import { writeAudit } from "./db";
-import type { ClaimResult, DelegateResponse, DelegateStore, Landlord, OfficeRec, ScheduleDoc, StampCtx } from "./delegate";
+import type { ClaimResult, DelegateResponse, DelegateStore, Landlord, MemberSummary, OfficeRec, OfficeSummary, PlanState, PlanWrite, ScheduleDoc, StampCtx } from "./delegate";
 import type { NewTenant } from "./tenantRules";
 import { DeskError } from "./errors";
 import { allocateOwnerIdFor } from "../ownerId";
@@ -24,6 +24,15 @@ export function landlordFromSnap(s: DocumentSnapshot): Landlord | null {
   };
 }
 
+const tsIso = (v: unknown): string | null => (v && typeof (v as { toDate?: unknown }).toDate === "function" ? (v as { toDate(): Date }).toDate().toISOString() : null);
+export function planStateOf(s: DocumentSnapshot): PlanState {
+  const pct = s.get("customPlatformPct"), pr = s.get("customPlanPrice"), en = s.get("entitlements");
+  return {
+    tier: text(s.get("tier")) || "free", expiry: tsIso(s.get("subscriptionExpiry")), entitlements: en && typeof en === "object" ? en : null,
+    customPlatformPct: typeof pct === "number" ? pct : null, customPlanPrice: pr && typeof pr === "object" ? { monthly: Number(pr.monthly), annual: Number(pr.annual) } : null,
+    accountType: text(s.get("accountType")) || null,
+  };
+}
 export function firestoreDelegateStore(store: Firestore): DelegateStore {
   const user = (uid: string) => store.collection("users").doc(uid);
   return {
@@ -88,6 +97,32 @@ export function firestoreDelegateStore(store: Firestore): DelegateStore {
       return { created, existing };
     },
 
+    async getPlan(uid): Promise<PlanState> { return planStateOf(await user(uid).get()); },
+    async setPlan(uid, w: PlanWrite): Promise<PlanState> {
+      // Server-only fields (rules block client writes). Non-custom tiers clear the custom-only fields so a stale fee cut can never apply.
+      const custom = w.tier === "custom";
+      const patch: Record<string, unknown> = {
+        tier: w.tier, type: w.tier === "free" ? "free" : "paid", storage: w.tier !== "free", isTrial: false, planName: w.tier,
+        customPlatformPct: custom ? w.customPlatformPct ?? null : FieldValue.delete(),
+        customPlanPrice: custom ? w.customPlanPrice ?? null : FieldValue.delete(),
+        entitlements: custom ? w.entitlements ?? {} : FieldValue.delete(),
+      };
+      if (w.expiry !== undefined) patch.subscriptionExpiry = w.expiry === null ? FieldValue.delete() : new Date(w.expiry);
+      await user(uid).set(patch, { merge: true });
+      return planStateOf(await user(uid).get());
+    },
+    async listOffices(uid): Promise<OfficeSummary[]> {
+      const q = await user(uid).collection("offices").get();
+      return q.docs.map((d) => ({ id: d.id, name: text(d.get("name")), code: text(d.get("code")), status: text(d.get("status")), adminUid: text(d.get("adminUid")) }));
+    },
+    async listMembers(uid): Promise<MemberSummary[]> {
+      const out: MemberSummary[] = [];
+      for (const c of ["pms_staff", "pms_officers", "pms_agents"]) {
+        const q = await store.collection(c).where("rootId", "==", uid).get();
+        for (const d of q.docs) out.push({ uid: d.id, role: text(d.get("role")), officeId: text(d.get("officeId")), status: text(d.get("status")), name: text(d.get("name")), phone: text(d.get("phone")) });
+      }
+      return out;
+    },
     async findOffice(uid, officeId): Promise<OfficeRec | null> {
       const s = await user(uid).collection("offices").doc(officeId).get();
       if (!s.exists) return null;

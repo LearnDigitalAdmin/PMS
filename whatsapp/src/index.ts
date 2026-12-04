@@ -1571,16 +1571,26 @@ async function legacyAgentSplitCode(agentId: string): Promise<string | undefined
 }
 
 /** Plans that can be bought on the web, and the days each billing cycle buys. The PRICE is never taken from the request. */
-const PURCHASABLE_PLANS: Record<string, string> = { starter: 'Starter', solo: 'Solo', business: 'Business', pro: 'Professional', enterprise: 'Enterprise' };
+const PURCHASABLE_PLANS: Record<string, string> = { starter: 'Starter', solo: 'Solo', business: 'Business', pro: 'Professional', enterprise: 'Enterprise', custom: 'Custom' };
 const DAYS_BY_CYCLE: Record<'monthly' | 'annual', number> = { monthly: 30, annual: 365 };
 
 /** The official price, in minor units, from plans/{planId}_{billingCycle} (the same documents the pricing page shows). */
-async function lookupPlanPriceMinor(planId: string, billingCycle: string): Promise<number> {
+async function lookupPlanPriceMinor(planId: string, billingCycle: string, userId?: string): Promise<number> {
   if (!Object.prototype.hasOwnProperty.call(PURCHASABLE_PLANS, planId) || !(billingCycle in DAYS_BY_CYCLE)) {
     throw new HttpsError('invalid-argument', 'Unknown plan or billing cycle');
   }
-  const snap = await db.collection('plans').doc(`${planId}_${billingCycle}`).get();
-  const price = Number(snap.data()?.price);
+  // Custom plan: the negotiated price is server-written on the account (set by the top desk), never taken from the client.
+  let snap: FirebaseFirestore.DocumentSnapshot;
+  let price: number;
+  if (planId === 'custom') {
+    if (!userId) throw new HttpsError('invalid-argument', 'Unknown plan or billing cycle');
+    snap = await db.collection('users').doc(userId).get();
+    if ((snap.data()?.tier ?? '') !== 'custom') throw new HttpsError('failed-precondition', 'This account is not on a custom plan.');
+    price = Number(snap.data()?.customPlanPrice?.[billingCycle]);
+  } else {
+    snap = await db.collection('plans').doc(`${planId}_${billingCycle}`).get();
+    price = Number(snap.data()?.price);
+  }
   if (!snap.exists || !Number.isFinite(price) || price <= 0) {
     throw new HttpsError('failed-precondition', 'This plan is not available right now. Please try again later.');
   }
@@ -1658,7 +1668,7 @@ export const processWebSubscription = onCall({
     }
 
     // The price and the length come from the server, never from the request. A client that sends a different amount is refused.
-    const expectedAmountMinor = await lookupPlanPriceMinor(String(planId), String(billingCycle));
+    const expectedAmountMinor = await lookupPlanPriceMinor(String(planId), String(billingCycle), String(userId));
     const amount = expectedAmountMinor / 100;
     const daysToAdd = DAYS_BY_CYCLE[billingCycle as 'monthly' | 'annual'];
     if (request.data.amount !== undefined && Math.round(Number(request.data.amount) * 100) !== expectedAmountMinor) {
@@ -1882,7 +1892,7 @@ export const paystackWebhook = onCall({
       const storedCycle = String(subscriptionData?.billingCycle ?? "");
       let expectedMinor = Number(subscriptionData?.expectedAmountMinor);
       if (!Number.isSafeInteger(expectedMinor) || expectedMinor <= 0) {
-        try { expectedMinor = await lookupPlanPriceMinor(storedPlanId, storedCycle); } catch { expectedMinor = NaN; }
+        try { expectedMinor = await lookupPlanPriceMinor(storedPlanId, storedCycle, String(subscriptionData?.userId ?? "")); } catch { expectedMinor = NaN; }
       }
       const paidMinor = Number(data.amount);
       if (!Number.isSafeInteger(expectedMinor) || paidMinor !== expectedMinor || (data.currency && data.currency !== "KES")) {
