@@ -280,3 +280,9 @@ test("parsePlanWrite refuses bad fee cuts, missing price, unknown tier, past exp
   assert.throws(() => parsePlanWrite({ tier: "pro", expiry: "2020-01-01" }, now));
   assert.deepEqual(parsePlanWrite({ tier: "pro", customPlatformPct: 0.1 }, now), { tier: "pro", expiry: undefined });
 });
+
+test("parsePlanWrite is not needed for office/staff relay: names are in the action list and the V2 set", async () => {
+  const m = await import("./delegate");
+  for (const a of ["create_office", "create_member", "list_offices", "list_members", "get_plan"]) assert.ok((m.DELEGATE_ACTIONS as readonly string[]).includes(a), a);
+  assert.ok(m.V2_ACTIONS.has("create_office") && m.V2_ACTIONS.has("create_member"));
+});

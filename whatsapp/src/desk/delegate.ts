@@ -18,8 +18,8 @@ import { MAX_UNITS_PER_PROPERTY, validateUnitSpecs, type UnitSpec } from "./unit
 /** apiVersion 1 actions keep working untouched; the V2 actions (multi-user) exist so DESK never writes users/{asset}/... itself. */
 export const DELEGATE_ACTIONS = ["entity_info", "validate_records", "commit_records", "schedule_sms", "send_sms_now", "run_report", "export_data", "list_tenants", "compliance_report",
   "upsert_property", "create_tenant", "update_tenant", "delete_tenant", "create_invoice", "attach_invoice_pdf",
-  "get_plan", "set_plan", "list_offices", "list_members"] as const;
-export const V2_ACTIONS: ReadonlySet<string> = new Set(["get_plan", "set_plan", "list_offices", "list_members", "upsert_property", "create_tenant", "update_tenant", "delete_tenant", "create_invoice", "attach_invoice_pdf"]);
+  "get_plan", "set_plan", "list_offices", "list_members", "create_office", "create_member"] as const;
+export const V2_ACTIONS: ReadonlySet<string> = new Set(["get_plan", "set_plan", "list_offices", "list_members", "create_office", "create_member", "upsert_property", "create_tenant", "update_tenant", "delete_tenant", "create_invoice", "attach_invoice_pdf"]);
 export const API_VERSION = 2;
 /** Optional on EVERY action (apiVersion 2). Without it the desk acts at HO scope only. */
 export interface DeskScope { officeId?: string; propertyId?: string }
@@ -118,7 +118,9 @@ export interface ReportsPort {
   call(body: { action: "deskPreview" | "deskGenerate"; uid: string; propertyId?: string; month?: string; kind?: string; ticketId?: string; agentId?: string }):
     Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }>;
 }
-export interface DelegateDeps { store: DelegateStore; sms: SmsPort; now: () => number; reports?: ReportsPort }
+/** PAY's pmsDeskAdmin: office and staff creation runs the same code as the owner's own screens. */
+export interface AdminPort { call(body: { action: "create_office" | "create_member"; rootId: string; agentCode: string; data: unknown }): Promise<{ ok: true; data: unknown } | { ok: false; error: { code: string; message: string } }> }
+export interface DelegateDeps { store: DelegateStore; sms: SmsPort; now: () => number; reports?: ReportsPort; admin?: AdminPort }
 export const REPORT_TYPES = ["mri_monthly", "annual_summary"] as const;
 
 const ok = <T>(result: T): DelegateResponse<T> => ({ ok: true, result });
@@ -245,7 +247,7 @@ export async function scopeOf(deps: DelegateDeps, l: Landlord, scope: DeskScope)
 }
 const inScope = <T extends { propertyId: string }>(sc: Scoped, rows: T[]): T[] => rows.filter((r) => sc.allowed.has(String(r.propertyId)));
 
-const PLAN_ACTIONS: ReadonlySet<string> = new Set(["get_plan", "set_plan", "list_offices", "list_members"]);
+const PLAN_ACTIONS: ReadonlySet<string> = new Set(["get_plan", "set_plan", "list_offices", "list_members", "create_office", "create_member"]);
 const num0 = (v: unknown, max: number, what: string): number | undefined => {
   if (v === undefined || v === null || v === "") return undefined;
   const n = Number(v);
@@ -303,6 +305,16 @@ async function run(deps: DelegateDeps, l: Landlord, req: Parsed): Promise<unknow
       if (!fn) throw new DeskError("failed_precondition", "Not available");
       const r = await (fn as (uid: string) => Promise<unknown>).call(deps.store, l.uid);
       return req.action === "get_plan" ? r : { items: r };
+    }
+    case "create_office": case "create_member": {
+      if (!deps.admin) throw new DeskError("failed_precondition", "Office and staff setup is not available");
+      const r = await deps.admin.call({ action: req.action, rootId: l.uid, agentCode: req.agentCode, data: req.payload });
+      if (!r.ok) {
+        const c = r.error.code;
+        throw new DeskError(c === "permission-denied" ? "permission_denied" : c === "not-found" ? "not_found" : c === "invalid-argument" ? "invalid_argument" : "failed_precondition", r.error.message);
+      }
+      await audit(req.action, { rootId: l.uid });
+      return r.data;
     }
     case "set_plan": {
       if (req.agentCode !== DESK_TOP_CODE) throw new DeskError("permission_denied", "Only the top desk can change a plan");
