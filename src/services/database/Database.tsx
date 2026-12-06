@@ -326,6 +326,8 @@ export interface TenantInput {
   leaseStart?: string;
   leaseEnd?: string;
   isRestricted?: boolean;
+  /** Same person, another unit: the ID is already on a row here, so this lease gets its own row id and remembers the person's ID as holderId. */
+  additionalUnit?: boolean;
 }
 
 // Dashboard and analytics interfaces
@@ -2713,9 +2715,15 @@ async checkUserLimits(userId: number): Promise<{
     try {
       // The typed national ID is the tenant ID. Only generate one when the caller gave none.
       const typedId = Number(tenant.id);
-      const newTenantId = Number.isSafeInteger(typedId) && typedId > 0 ? typedId : await this.generateTenantId();
-      const dup = await this.db!.query('SELECT 1 FROM tenants WHERE id = ?', [newTenantId]);
-      if (dup.values && dup.values.length > 0) throw new Error('A tenant with this ID number already exists.');
+      let newTenantId = Number.isSafeInteger(typedId) && typedId > 0 ? typedId : await this.generateTenantId();
+      let holderId: string | null = null;
+      const dup = await this.db!.query('SELECT 1 FROM tenants WHERE id = ? OR holder_id = ?', [newTenantId, String(newTenantId)]);
+      if (dup.values && dup.values.length > 0) {
+        if (!tenant.additionalUnit) throw new Error('A tenant with this ID number already exists.');
+        // Another unit for the same person: own row id, the person's national ID kept as holder_id.
+        holderId = String(newTenantId);
+        newTenantId = await this.generateTenantId();
+      }
 
       const query = `
         INSERT INTO tenants (
@@ -2740,6 +2748,7 @@ async checkUserLimits(userId: number): Promise<{
         tenant.leaseEnd || null
       ]);
 
+      if (holderId) await this.db!.run('UPDATE tenants SET holder_id = ? WHERE id = ?', [holderId, newTenantId]);
       await this.stampRow('tenants', newTenantId, tenant.propertyId);
       const createdTenant = await this.getTenantById(result.changes!.lastId!);
       if (!createdTenant) {

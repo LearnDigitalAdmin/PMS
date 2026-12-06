@@ -42,6 +42,8 @@ const EXTRA_COLUMNS: Array<[string, string, string]> = [
   ['invoices', 'has_open_conflict', 'INTEGER DEFAULT 0'],
   // tenants: screening checklist (JSON), contract 11
   ['tenants', 'screening', 'TEXT'],
+  // tenants: the person's national ID on an EXTRA-unit row (the row's own id is generated); lets PAY and the WhatsApp bot find every unit of one tenant
+  ['tenants', 'holder_id', 'TEXT'],
 ];
 
 export const MULTIUSER_TABLES: string[] = [

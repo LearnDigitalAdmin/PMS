@@ -1476,12 +1476,15 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
         
         const tenantStamp = existing.exists() ? {} : await this.stampFields('tenants', tenant.id);
         const tenantExtra = this.mu() ? await this.tenantExtraFields(tenant.id) : {};
+        const holderRow = await this.safeLocal(() => database.db!.query('SELECT holder_id FROM tenants WHERE id = ?', [tenant.id]));
+        const holderId = (holderRow as any)?.values?.[0]?.holder_id;
         batchManager.addOperation((batch) => {
           batch.set(ref, {
             ...(existing.exists() ? existing.data() : {}),
             ...tenant,
             ...tenantStamp,
             ...tenantExtra,
+            ...(holderId ? { holderId: String(holderId) } : {}),
             ...(property.ownerId ? { ownerId: property.ownerId } : {}),
             deleted: false,
             userId,

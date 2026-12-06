@@ -26,6 +26,7 @@ export const fn = {
   setMemberStatus: (r: { uid: string; status: 'active' | 'suspended' | 'removed' }) => callable<typeof r, { ok: true }>('pmsSetMemberStatus')(r).then((x) => x.data),
   assignProperties: (r: { memberUid: string; propertyIds: number[]; mode: 'set' | 'add' | 'remove' }) => callable<typeof r, { fanoutId: string }>('pmsAssignProperties')(r).then((x) => x.data),
   moveProperty: (r: { propertyId: number; toOfficeId: string }) => callable<typeof r, { fanoutId: string }>('pmsMoveProperty')(r).then((x) => x.data),
+  tenantTransfer: (r: { op: 'create' | 'accept' | 'cancel' | 'list'; tenantLocalId?: string | number; code?: string }) => callable<typeof r, Record<string, any>>('pmsTenantTransfer')(r).then((x) => x.data),
   convertToAgency: (r: { confirmHeadOfficeAdmin: true; companyName: string }) => callable<typeof r, { ok: true }>('pmsConvertToAgency')(r).then((x) => x.data),
   createOffice: (r: unknown) => callable<unknown, { officeId: string; adminUid: string }>('pmsCreateOffice')(r).then((x) => x.data),
   setOfficePaystack: (r: { officeId: string; mode: 'ho' | 'own' }) => callable<typeof r, { ok: true }>('pmsSetOfficePaystack')(r).then((x) => x.data),

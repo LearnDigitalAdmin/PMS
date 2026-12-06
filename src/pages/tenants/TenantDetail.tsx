@@ -15,6 +15,7 @@ import { avgDaysToPay, dueInvoices, onTimeRate, partialRate } from '../../servic
 import ScoreBadge from './ScoreBadge';
 import ScreeningChecklist from './ScreeningChecklist';
 import MoveOutPanel from './MoveOutPanel';
+import { TransferOut } from './TenantTransferPanel';
 import AddTenant from './AddTenant';
 import RecordPaymentModal from '../payments/RecordPaymentModal';
 
@@ -109,6 +110,8 @@ const TenantDetail: React.FC = () => {
       </div>
 
       <Section title="Move-out"><MoveOutPanel tenantId={t.id} officeId={t.officeId} propertyId={t.propertyId} status={t.status} /></Section>
+
+      {can('tenant.confirmMoveOut', ctx) && <Section title="Transfer to another organisation"><TransferOut tenantId={t.id} /></Section>}
 
       <Section title="Invoices and payments">
         {timeline.length === 0 ? <p className="text-sm text-ink-muted">No invoices yet.</p> : (

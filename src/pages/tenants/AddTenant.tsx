@@ -202,7 +202,16 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
         await database.updateTenant(tenant.id, tenantData);
       } else {
         // Create new tenant
-        await database.createTenant(tenantData);
+        try {
+          await database.createTenant(tenantData);
+        } catch (e) {
+          // The ID is already on a row here: offer to add it as another unit of the same tenant instead of failing.
+          if (e instanceof Error && /already exists/.test(e.message) && window.confirm('This ID number already has a unit in your records. Add this as another unit for the same tenant?')) {
+            await database.createTenant({ ...tenantData, additionalUnit: true });
+          } else {
+            throw e;
+          }
+        }
       }
       
       setHasUnsavedChanges(false);

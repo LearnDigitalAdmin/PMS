@@ -4,7 +4,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate, NavLink } from 'react
 import PWAPrompts from './pwa/PWAPrompts';
 import InstallButton from './pwa/InstallButton';
 import SyncChip from './components/ui/SyncChip';
-import { Building, Crown, AlertCircle, MessageSquare, MoreHorizontal, X as CloseIcon } from 'lucide-react';
+import { Building, Crown, AlertCircle, MessageSquare, MoreHorizontal, X as CloseIcon, LogOut } from 'lucide-react';
 import { database } from './services/database/Database';
 import { firebaseSyncService } from './services/database/FirebaseSync';
 import Dashboard from './pages/Dashboard';
@@ -179,7 +179,7 @@ const SIDEBAR_ACTIVE: { [key: string]: string } = {
 
 // Desktop / tablet navigation: icon rail on md, full sidebar on lg+
 const SidebarNavigation = () => {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const NAV_ITEMS = useNavItems();
   const openConflicts = useOpenConflicts(NAV_ITEMS.some((i) => i.badge === 'conflicts')).length;
   const initial = (user?.name || user?.email || '?').trim().charAt(0).toUpperCase();
@@ -257,6 +257,10 @@ const SidebarNavigation = () => {
             <p className="truncate text-xs capitalize text-ink-subtle">{user?.tier} plan</p>
           </div>
         </div>
+        <button type="button" onClick={() => logout()} title="Sign out"
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-ink-subtle hover:bg-surface-sunken hover:text-ink">
+          <LogOut className="h-4 w-4" /><span className="hidden lg:inline">Sign out</span>
+        </button>
       </div>
     </aside>
   );
@@ -264,12 +268,12 @@ const SidebarNavigation = () => {
 
 // Enhanced Navigation with Tier Restrictions (phones: bottom bar)
 const BottomNavigation = () => {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const [moreOpen, setMoreOpen] = useState(false);
   const all = useNavItems().filter((item) => !item.sidebarOnly);
   const openConflicts = useOpenConflicts(all.some((i) => i.badge === 'conflicts')).length;
   // Phones fit 5 slots: when there are more items the 5th becomes "More" and opens a sheet with the rest.
-  const overflow = all.length > 5;
+  const overflow = true; // "More" always exists: it holds Sign out for every role
   const navItems: NavItem[] = overflow ? all.slice(0, 4) : all;
   const rest: NavItem[] = overflow ? all.slice(4) : [];
   const activeColorClasses: { [key: string]: string } = {
@@ -294,6 +298,10 @@ const BottomNavigation = () => {
                 {badge === 'conflicts' && openConflicts > 0 && <span className="absolute right-2 top-2 min-w-[1.1rem] rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-[1.1rem] text-white">{openConflicts}</span>}
               </NavLink>
             ))}
+            <button type="button" onClick={() => { setMoreOpen(false); logout(); }}
+              className="flex flex-col items-center gap-1 rounded-xl border border-line-soft p-3 text-xs font-medium text-ink-muted">
+              <LogOut className="h-5 w-5" aria-hidden="true" /><span>Sign out</span>
+            </button>
           </div>
         </div>
       )}

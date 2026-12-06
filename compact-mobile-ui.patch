@@ -1,0 +1,52 @@
+diff --git a/src/index.css b/src/index.css
+index b8f1fd9..8094f19 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -558,14 +558,40 @@
+   }
+ }
+ 
+-/* ---- Phones: no zoom-on-focus, smoother horizontal scrollers -------------- */
+-@media (max-width: 767px) {
+-  /* iOS zooms the page when a field under 16px is focused. */
+-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+-  select,
+-  textarea {
+-    font-size: 16px;
++/* ---- Compact density: phones and tablets ----------------------------------
++   Tailwind sizes (text, padding, buttons, icons, modals) are rem-based, so a
++   smaller root scales the whole UI together. Desktop is left untouched.
++   Percentages keep the user's own browser font-size setting working.        */
++@media (max-width: 1023px), (pointer: coarse) and (max-width: 1366px) {
++  html {
++    font-size: 87.5%; /* 14px */
++  }
++  :root {
++    /* keep small text readable, rein in the large headings and figures */
++    --text-xs: 0.8rem;
++    --text-sm: 0.925rem;
++    --text-lg: 1.075rem;
++    --text-xl: 1.175rem;
++    --text-2xl: 1.3rem;
++    --text-3xl: 1.55rem;
++    --text-4xl: 1.85rem;
++    --text-5xl: 2.3rem;
+   }
++}
++
++/* iOS only: it zooms the page when a focused field is under 16px. */
++@supports (-webkit-touch-callout: none) {
++  @media (max-width: 1366px) and (pointer: coarse) {
++    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
++    select,
++    textarea {
++      font-size: 16px;
++    }
++  }
++}
++
++/* ---- Phones: smoother horizontal scrollers -------------------------------- */
++@media (max-width: 767px) {
+   .overflow-x-auto {
+     -webkit-overflow-scrolling: touch;
+     overscroll-behavior-x: contain;

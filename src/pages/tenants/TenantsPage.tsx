@@ -10,11 +10,12 @@ import { usePermissions, useSession } from '../shared/ports';
 import { factsByTenant, scoreOf, STATUS_LABEL, STATUS_TONE } from '../shared/tenantFacts';
 import ScoreBadge from './ScoreBadge';
 import AddTenant from './AddTenant';
+import { AcceptTransfer } from './TenantTransferPanel';
 
 const STATUSES = ['active', 'arrears', 'notice', 'moved_out'] as const;
 
 const TenantsPage: React.FC = () => {
-  const [params, setParams] = useSearchParams(); const { can } = usePermissions(); const { offices } = useSession(); const header = useOfficeFilter();
+  const [params, setParams] = useSearchParams(); const { can } = usePermissions(); const { offices, me } = useSession(); const header = useOfficeFilter();
   const status = params.get('status') ?? ''; const propertyId = params.get('property') ? Number(params.get('property')) : undefined; const office = params.get('office') ?? header.officeId ?? '';
   const [q, setQ] = useState(params.get('q') ?? ''); const dq = useDeferredValue(q);
   const set = (k: string, v: string) => { const n = new URLSearchParams(params); if (v) n.set(k, v); else n.delete(k); setParams(n, { replace: true }); };
@@ -37,6 +38,7 @@ const TenantsPage: React.FC = () => {
     <div className="space-y-4">
       <PageHeader title="Tenants" subtitle={list.data ? `${rows.length} shown · ${KES(arrears)} owed` : undefined} icon={Contact}
         actions={can('tenant.create') ? <HeaderAction icon={Plus} label="Add tenant" variant="primary" showLabel onClick={() => setAdding(true)} /> : undefined} />
+      {(me.role === 'owner' || me.role === 'office_admin') ? <AcceptTransfer /> : null}
       <div className="grid gap-2 sm:flex sm:flex-wrap" role="search">
         <div className="relative sm:min-w-[14rem] sm:flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" aria-hidden="true" />

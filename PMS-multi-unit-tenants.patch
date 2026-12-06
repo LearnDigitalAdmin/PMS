@@ -1,0 +1,299 @@
+diff --git a/firestore.indexes.json b/firestore.indexes.json
+index 35c0e64..a7ff851 100644
+--- a/firestore.indexes.json
++++ b/firestore.indexes.json
+@@ -1086,6 +1086,24 @@
+         }
+       ]
+     },
++    {
++      "collectionGroup": "tenants",
++      "fieldPath": "holderId",
++      "indexes": [
++        {
++          "order": "ASCENDING",
++          "queryScope": "COLLECTION"
++        },
++        {
++          "order": "DESCENDING",
++          "queryScope": "COLLECTION"
++        },
++        {
++          "order": "ASCENDING",
++          "queryScope": "COLLECTION_GROUP"
++        }
++      ]
++    },
+     {
+       "collectionGroup": "properties",
+       "fieldPath": "ownerId",
+diff --git a/src/App.tsx b/src/App.tsx
+index 58cb3be..33692bf 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -4,7 +4,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate, NavLink } from 'react
+ import PWAPrompts from './pwa/PWAPrompts';
+ import InstallButton from './pwa/InstallButton';
+ import SyncChip from './components/ui/SyncChip';
+-import { Building, Crown, AlertCircle, MessageSquare, MoreHorizontal, X as CloseIcon } from 'lucide-react';
++import { Building, Crown, AlertCircle, MessageSquare, MoreHorizontal, X as CloseIcon, LogOut } from 'lucide-react';
+ import { database } from './services/database/Database';
+ import { firebaseSyncService } from './services/database/FirebaseSync';
+ import Dashboard from './pages/Dashboard';
+@@ -179,7 +179,7 @@ const SIDEBAR_ACTIVE: { [key: string]: string } = {
+ 
+ // Desktop / tablet navigation: icon rail on md, full sidebar on lg+
+ const SidebarNavigation = () => {
+-  const { user } = useAuth();
++  const { user, logout } = useAuth();
+   const NAV_ITEMS = useNavItems();
+   const openConflicts = useOpenConflicts(NAV_ITEMS.some((i) => i.badge === 'conflicts')).length;
+   const initial = (user?.name || user?.email || '?').trim().charAt(0).toUpperCase();
+@@ -257,6 +257,10 @@ const SidebarNavigation = () => {
+             <p className="truncate text-xs capitalize text-ink-subtle">{user?.tier} plan</p>
+           </div>
+         </div>
++        <button type="button" onClick={() => logout()} title="Sign out"
++          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-ink-subtle hover:bg-surface-sunken hover:text-ink">
++          <LogOut className="h-4 w-4" /><span className="hidden lg:inline">Sign out</span>
++        </button>
+       </div>
+     </aside>
+   );
+@@ -264,12 +268,12 @@ const SidebarNavigation = () => {
+ 
+ // Enhanced Navigation with Tier Restrictions (phones: bottom bar)
+ const BottomNavigation = () => {
+-  const { user } = useAuth();
++  const { user, logout } = useAuth();
+   const [moreOpen, setMoreOpen] = useState(false);
+   const all = useNavItems().filter((item) => !item.sidebarOnly);
+   const openConflicts = useOpenConflicts(all.some((i) => i.badge === 'conflicts')).length;
+   // Phones fit 5 slots: when there are more items the 5th becomes "More" and opens a sheet with the rest.
+-  const overflow = all.length > 5;
++  const overflow = true; // "More" always exists: it holds Sign out for every role
+   const navItems: NavItem[] = overflow ? all.slice(0, 4) : all;
+   const rest: NavItem[] = overflow ? all.slice(4) : [];
+   const activeColorClasses: { [key: string]: string } = {
+@@ -294,6 +298,10 @@ const BottomNavigation = () => {
+                 {badge === 'conflicts' && openConflicts > 0 && <span className="absolute right-2 top-2 min-w-[1.1rem] rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-[1.1rem] text-white">{openConflicts}</span>}
+               </NavLink>
+             ))}
++            <button type="button" onClick={() => { setMoreOpen(false); logout(); }}
++              className="flex flex-col items-center gap-1 rounded-xl border border-line-soft p-3 text-xs font-medium text-ink-muted">
++              <LogOut className="h-5 w-5" aria-hidden="true" /><span>Sign out</span>
++            </button>
+           </div>
+         </div>
+       )}
+diff --git a/src/pages/tenants/AddTenant.tsx b/src/pages/tenants/AddTenant.tsx
+index d3f5988..94484cc 100644
+--- a/src/pages/tenants/AddTenant.tsx
++++ b/src/pages/tenants/AddTenant.tsx
+@@ -202,7 +202,16 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
+         await database.updateTenant(tenant.id, tenantData);
+       } else {
+         // Create new tenant
+-        await database.createTenant(tenantData);
++        try {
++          await database.createTenant(tenantData);
++        } catch (e) {
++          // The ID is already on a row here: offer to add it as another unit of the same tenant instead of failing.
++          if (e instanceof Error && /already exists/.test(e.message) && window.confirm('This ID number already has a unit in your records. Add this as another unit for the same tenant?')) {
++            await database.createTenant({ ...tenantData, additionalUnit: true });
++          } else {
++            throw e;
++          }
++        }
+       }
+       
+       setHasUnsavedChanges(false);
+diff --git a/src/pages/tenants/TenantDetail.tsx b/src/pages/tenants/TenantDetail.tsx
+index 16d855f..adec8b9 100644
+--- a/src/pages/tenants/TenantDetail.tsx
++++ b/src/pages/tenants/TenantDetail.tsx
+@@ -15,6 +15,7 @@ import { avgDaysToPay, dueInvoices, onTimeRate, partialRate } from '../../servic
+ import ScoreBadge from './ScoreBadge';
+ import ScreeningChecklist from './ScreeningChecklist';
+ import MoveOutPanel from './MoveOutPanel';
++import { TransferOut } from './TenantTransferPanel';
+ import AddTenant from './AddTenant';
+ import RecordPaymentModal from '../payments/RecordPaymentModal';
+ 
+@@ -110,6 +111,8 @@ const TenantDetail: React.FC = () => {
+ 
+       <Section title="Move-out"><MoveOutPanel tenantId={t.id} officeId={t.officeId} propertyId={t.propertyId} status={t.status} /></Section>
+ 
++      {can('tenant.confirmMoveOut', ctx) && <Section title="Transfer to another organisation"><TransferOut tenantId={t.id} /></Section>}
++
+       <Section title="Invoices and payments">
+         {timeline.length === 0 ? <p className="text-sm text-ink-muted">No invoices yet.</p> : (
+           <ol className="divide-y divide-line-soft">
+diff --git a/src/pages/tenants/TenantTransferPanel.tsx b/src/pages/tenants/TenantTransferPanel.tsx
+new file mode 100644
+index 0000000..ecde24a
+--- /dev/null
++++ b/src/pages/tenants/TenantTransferPanel.tsx
+@@ -0,0 +1,51 @@
++// Hand a tenant to another organisation (code handshake) and accept one. The backend (pmsTenantTransfer) enforces who may do what:
++// nothing is deleted, unpaid invoices stay with the old landlord, and the old landlord ends the lease with the normal move-out flow.
++import React, { useState } from 'react';
++import { Loader2 } from 'lucide-react';
++import { fn } from '../../services/multiuser/cloud';
++import { btnGhost, btnPrimary, inputCls } from '../../components/ui/states';
++
++const REASONS: Record<string, string> = {
++  'code-not-found': 'That code was not found.',
++  'code-expired': 'That code has expired. Ask for a new one.',
++  'code-cancelled': 'That code was cancelled.',
++  'code-accepted': 'That code was already used.',
++  'same-organisation': 'This tenant is in your own organisation. Move the property, or add the unit to the tenant, instead.',
++  'forbidden-role': 'Only an owner or office admin can do this.',
++};
++const msg = (e: unknown): string => { const m = String((e as { message?: string })?.message ?? ''); const k = Object.keys(REASONS).find((x) => m.includes(x)); return k ? REASONS[k] : 'Could not complete this. Try again.'; };
++
++/** On a tenant: create a one-time code to give to the receiving organisation. */
++export const TransferOut: React.FC<{ tenantId: number }> = ({ tenantId }) => {
++  const [busy, setBusy] = useState(false); const [code, setCode] = useState<string | null>(null); const [err, setErr] = useState<string | null>(null);
++  const go = async () => { setBusy(true); setErr(null); try { const r = await fn.tenantTransfer({ op: 'create', tenantLocalId: tenantId }); setCode(String(r.code)); } catch (e) { setErr(msg(e)); } finally { setBusy(false); } };
++  return (
++    <div className="space-y-2 text-sm">
++      <p className="text-ink-muted">Moving to another organisation? Create a code and give it to them. Nothing changes here until you end the lease with Move-out; unpaid invoices stay owed to you.</p>
++      {code ? <p className="rounded-xl border border-line p-3 font-mono text-lg tracking-widest text-ink" aria-live="polite">{code}<span className="ml-3 text-xs font-sans text-ink-subtle">valid 14 days</span></p>
++        : <button type="button" className={btnGhost} disabled={busy} onClick={go}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}Create transfer code</button>}
++      {err && <p role="alert" className="text-red-600">{err}</p>}
++    </div>
++  );
++};
++
++/** On the tenants page: accept a code from another organisation; shows the details to use in Add tenant. */
++export const AcceptTransfer: React.FC = () => {
++  const [open, setOpen] = useState(false); const [code, setCode] = useState(''); const [busy, setBusy] = useState(false);
++  const [err, setErr] = useState<string | null>(null); const [t, setT] = useState<Record<string, string> | null>(null);
++  const go = async () => { setBusy(true); setErr(null); try { const r = await fn.tenantTransfer({ op: 'accept', code: code.trim() }); setT(r.tenant as Record<string, string>); } catch (e) { setErr(msg(e)); } finally { setBusy(false); } };
++  if (!open) return <button type="button" className={btnGhost} onClick={() => setOpen(true)}>Accept a transferred tenant</button>;
++  return (
++    <div className="space-y-2 rounded-2xl border border-line p-3 text-sm">
++      {t ? (
++        <div aria-live="polite"><p className="font-semibold text-ink">Accepted. Add this tenant with Add tenant:</p>
++          <p>{t.name} · ID {t.localId}</p><p>{t.phone}{t.email ? ` · ${t.email}` : ''}</p></div>
++      ) : (<>
++        <input className={inputCls} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Transfer code" aria-label="Transfer code" maxLength={20} />
++        <div className="flex gap-2"><button type="button" className={btnPrimary} disabled={busy || code.trim().length < 6} onClick={go}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}Accept</button>
++          <button type="button" className={btnGhost} onClick={() => setOpen(false)}>Cancel</button></div>
++        {err && <p role="alert" className="text-red-600">{err}</p>}
++      </>)}
++    </div>
++  );
++};
+diff --git a/src/pages/tenants/TenantsPage.tsx b/src/pages/tenants/TenantsPage.tsx
+index a46b85e..c90d452 100644
+--- a/src/pages/tenants/TenantsPage.tsx
++++ b/src/pages/tenants/TenantsPage.tsx
+@@ -10,11 +10,12 @@ import { usePermissions, useSession } from '../shared/ports';
+ import { factsByTenant, scoreOf, STATUS_LABEL, STATUS_TONE } from '../shared/tenantFacts';
+ import ScoreBadge from './ScoreBadge';
+ import AddTenant from './AddTenant';
++import { AcceptTransfer } from './TenantTransferPanel';
+ 
+ const STATUSES = ['active', 'arrears', 'notice', 'moved_out'] as const;
+ 
+ const TenantsPage: React.FC = () => {
+-  const [params, setParams] = useSearchParams(); const { can } = usePermissions(); const { offices } = useSession(); const header = useOfficeFilter();
++  const [params, setParams] = useSearchParams(); const { can } = usePermissions(); const { offices, me } = useSession(); const header = useOfficeFilter();
+   const status = params.get('status') ?? ''; const propertyId = params.get('property') ? Number(params.get('property')) : undefined; const office = params.get('office') ?? header.officeId ?? '';
+   const [q, setQ] = useState(params.get('q') ?? ''); const dq = useDeferredValue(q);
+   const set = (k: string, v: string) => { const n = new URLSearchParams(params); if (v) n.set(k, v); else n.delete(k); setParams(n, { replace: true }); };
+@@ -37,6 +38,7 @@ const TenantsPage: React.FC = () => {
+     <div className="space-y-4">
+       <PageHeader title="Tenants" subtitle={list.data ? `${rows.length} shown · ${KES(arrears)} owed` : undefined} icon={Contact}
+         actions={can('tenant.create') ? <HeaderAction icon={Plus} label="Add tenant" variant="primary" showLabel onClick={() => setAdding(true)} /> : undefined} />
++      {(me.role === 'owner' || me.role === 'office_admin') ? <AcceptTransfer /> : null}
+       <div className="grid gap-2 sm:flex sm:flex-wrap" role="search">
+         <div className="relative sm:min-w-[14rem] sm:flex-1">
+           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" aria-hidden="true" />
+diff --git a/src/services/database/Database.tsx b/src/services/database/Database.tsx
+index ec7b495..da82e86 100644
+--- a/src/services/database/Database.tsx
++++ b/src/services/database/Database.tsx
+@@ -326,6 +326,8 @@ export interface TenantInput {
+   leaseStart?: string;
+   leaseEnd?: string;
+   isRestricted?: boolean;
++  /** Same person, another unit: the ID is already on a row here, so this lease gets its own row id and remembers the person's ID as holderId. */
++  additionalUnit?: boolean;
+ }
+ 
+ // Dashboard and analytics interfaces
+@@ -2713,9 +2715,15 @@ async checkUserLimits(userId: number): Promise<{
+     try {
+       // The typed national ID is the tenant ID. Only generate one when the caller gave none.
+       const typedId = Number(tenant.id);
+-      const newTenantId = Number.isSafeInteger(typedId) && typedId > 0 ? typedId : await this.generateTenantId();
+-      const dup = await this.db!.query('SELECT 1 FROM tenants WHERE id = ?', [newTenantId]);
+-      if (dup.values && dup.values.length > 0) throw new Error('A tenant with this ID number already exists.');
++      let newTenantId = Number.isSafeInteger(typedId) && typedId > 0 ? typedId : await this.generateTenantId();
++      let holderId: string | null = null;
++      const dup = await this.db!.query('SELECT 1 FROM tenants WHERE id = ? OR holder_id = ?', [newTenantId, String(newTenantId)]);
++      if (dup.values && dup.values.length > 0) {
++        if (!tenant.additionalUnit) throw new Error('A tenant with this ID number already exists.');
++        // Another unit for the same person: own row id, the person's national ID kept as holder_id.
++        holderId = String(newTenantId);
++        newTenantId = await this.generateTenantId();
++      }
+ 
+       const query = `
+         INSERT INTO tenants (
+@@ -2740,6 +2748,7 @@ async checkUserLimits(userId: number): Promise<{
+         tenant.leaseEnd || null
+       ]);
+ 
++      if (holderId) await this.db!.run('UPDATE tenants SET holder_id = ? WHERE id = ?', [holderId, newTenantId]);
+       await this.stampRow('tenants', newTenantId, tenant.propertyId);
+       const createdTenant = await this.getTenantById(result.changes!.lastId!);
+       if (!createdTenant) {
+diff --git a/src/services/database/FirebaseSync.tsx b/src/services/database/FirebaseSync.tsx
+index e5d12db..0fb494f 100644
+--- a/src/services/database/FirebaseSync.tsx
++++ b/src/services/database/FirebaseSync.tsx
+@@ -1476,12 +1476,15 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
+         
+         const tenantStamp = existing.exists() ? {} : await this.stampFields('tenants', tenant.id);
+         const tenantExtra = this.mu() ? await this.tenantExtraFields(tenant.id) : {};
++        const holderRow = await this.safeLocal(() => database.db!.query('SELECT holder_id FROM tenants WHERE id = ?', [tenant.id]));
++        const holderId = (holderRow as any)?.values?.[0]?.holder_id;
+         batchManager.addOperation((batch) => {
+           batch.set(ref, {
+             ...(existing.exists() ? existing.data() : {}),
+             ...tenant,
+             ...tenantStamp,
+             ...tenantExtra,
++            ...(holderId ? { holderId: String(holderId) } : {}),
+             ...(property.ownerId ? { ownerId: property.ownerId } : {}),
+             deleted: false,
+             userId,
+diff --git a/src/services/multiuser/cloud.ts b/src/services/multiuser/cloud.ts
+index 62ccfba..285d4fa 100644
+--- a/src/services/multiuser/cloud.ts
++++ b/src/services/multiuser/cloud.ts
+@@ -26,6 +26,7 @@ export const fn = {
+   setMemberStatus: (r: { uid: string; status: 'active' | 'suspended' | 'removed' }) => callable<typeof r, { ok: true }>('pmsSetMemberStatus')(r).then((x) => x.data),
+   assignProperties: (r: { memberUid: string; propertyIds: number[]; mode: 'set' | 'add' | 'remove' }) => callable<typeof r, { fanoutId: string }>('pmsAssignProperties')(r).then((x) => x.data),
+   moveProperty: (r: { propertyId: number; toOfficeId: string }) => callable<typeof r, { fanoutId: string }>('pmsMoveProperty')(r).then((x) => x.data),
++  tenantTransfer: (r: { op: 'create' | 'accept' | 'cancel' | 'list'; tenantLocalId?: string | number; code?: string }) => callable<typeof r, Record<string, any>>('pmsTenantTransfer')(r).then((x) => x.data),
+   convertToAgency: (r: { confirmHeadOfficeAdmin: true; companyName: string }) => callable<typeof r, { ok: true }>('pmsConvertToAgency')(r).then((x) => x.data),
+   createOffice: (r: unknown) => callable<unknown, { officeId: string; adminUid: string }>('pmsCreateOffice')(r).then((x) => x.data),
+   setOfficePaystack: (r: { officeId: string; mode: 'ho' | 'own' }) => callable<typeof r, { ok: true }>('pmsSetOfficePaystack')(r).then((x) => x.data),
+diff --git a/src/services/multiuser/schema.ts b/src/services/multiuser/schema.ts
+index 99b4062..d057919 100644
+--- a/src/services/multiuser/schema.ts
++++ b/src/services/multiuser/schema.ts
+@@ -42,6 +42,8 @@ const EXTRA_COLUMNS: Array<[string, string, string]> = [
+   ['invoices', 'has_open_conflict', 'INTEGER DEFAULT 0'],
+   // tenants: screening checklist (JSON), contract 11
+   ['tenants', 'screening', 'TEXT'],
++  // tenants: the person's national ID on an EXTRA-unit row (the row's own id is generated); lets PAY and the WhatsApp bot find every unit of one tenant
++  ['tenants', 'holder_id', 'TEXT'],
+ ];
+ 
+ export const MULTIUSER_TABLES: string[] = [
