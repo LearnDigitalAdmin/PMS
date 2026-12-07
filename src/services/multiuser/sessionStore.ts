@@ -118,6 +118,13 @@ export async function bootstrapSession(user: User): Promise<Record<string, unkno
 
     const rootSnap = await getDoc(doc(fdb(), 'users', rootId));
     const root = (rootSnap.data() ?? {}) as Record<string, unknown>;
+    if (!isMember && root.signupAccountType === 'agency' && root.accountType !== 'agency' && asPlan(root.tier) !== 'free') {
+      const nm = String((root.companyProfile as { name?: string } | undefined)?.name ?? '').trim();
+      if (nm) {
+        try { await callable('pmsConvertToAgency')({ confirmHeadOfficeAdmin: true, companyName: nm }); root.accountType = 'agency'; root.multiUser = true; }
+        catch { /* plan does not include agency yet, or landlord staff must be removed first: stays a landlord account, retried next session */ }
+      }
+    }
     let offices: Office[] = [];
     try {
       offices = (await getDocs(collection(fdb(), 'users', rootId, 'offices'))).docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Office);

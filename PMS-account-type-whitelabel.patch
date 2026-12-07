@@ -1,0 +1,609 @@
+diff --git a/src/components/auh/AuthWrapper.tsx b/src/components/auh/AuthWrapper.tsx
+index 7945dda..a0dc724 100644
+--- a/src/components/auh/AuthWrapper.tsx
++++ b/src/components/auh/AuthWrapper.tsx
+@@ -171,8 +171,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+       if (refreshedUser) {
+         updateUserState(refreshedUser);
+         
+-        // Refresh company if user is premium
+-        if (refreshedUser.type === 'paid') {
++        // Refresh company (every tier: it carries the landlord / agency name for invoices and leases)
++        {
+           const refreshedCompany = await database.getCompanyByUserId(refreshedUser.id);
+           setCompany(refreshedCompany || null);
+           
+@@ -181,10 +181,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+           } else {
+             localStorage.removeItem('currentCompany');
+           }
+-        } else {
+-          // Free users don't have companies
+-          setCompany(null);
+-          localStorage.removeItem('currentCompany');
+         }
+       }
+     } catch (error) {
+@@ -412,6 +408,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+     try {
+       // A member signs in to the ROOT account they were added to (see multiuser/memberLogin.ts); everyone else passes through.
+       firestoreUser = await adaptMemberLogin(firestoreUser);
++      const fco = pickCompany(firestoreUser);
+       console.log('Creating/updating local user from Firestore data - COMPLETE REPLACEMENT');
+       
+       // Check if user already exists locally (by ID or email)
+@@ -451,21 +448,21 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+         await database.db!.run(updateHashQuery, [localHash, existingUser.id]);
+ 
+         // Handle company data for paid users
+-        if (firestoreUser.company && firestoreUser.type === 'paid') {
++        if (fco) {
+           const existingCompany = await database.getCompanyByUserId(existingUser.id);
+           if (existingCompany) {
+             await database.updateCompany(existingCompany.id, {
+-              name: firestoreUser.company.name,
+-              address: firestoreUser.company.address || '',
+-              phone: firestoreUser.company.phone || '',
+-              email: firestoreUser.company.email || ''
++              name: fco.name,
++              address: fco.address || '',
++              phone: fco.phone || '',
++              email: fco.email || ''
+             });
+           } else {
+             await database.createCompany(existingUser.id, {
+-              name: firestoreUser.company.name,
+-              address: firestoreUser.company.address || '',
+-              phone: firestoreUser.company.phone || '',
+-              email: firestoreUser.company.email || ''
++              name: fco.name,
++              address: fco.address || '',
++              phone: fco.phone || '',
++              email: fco.email || ''
+             });
+           }
+         }
+@@ -486,11 +483,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+           type: firestoreUser.type || 'free',
+           tier: firestoreUser.tier || 'free'
+         },
+-        company: firestoreUser.company && firestoreUser.type === 'paid' ? {
+-          name: firestoreUser.company.name,
+-          address: firestoreUser.company.address || '',
+-          phone: firestoreUser.company.phone || '',
+-          email: firestoreUser.company.email || ''
++        company: fco ? {
++          name: fco.name,
++          address: fco.address || '',
++          phone: fco.phone || '',
++          email: fco.email || ''
+         } : undefined
+       };
+ 
+@@ -564,7 +561,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+               setUser(dbUser);
+               
+               // For premium users, load company
+-              if (dbUser.type === 'paid') {
++              {
+                 let companyData: Company | null = null;
+                 
+                 if (savedCompany) {
+@@ -706,15 +703,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+           }
+           
+           // Refresh company if needed
+-          if (updatedUser.type === 'paid') {
++          {
+             const company = await database.getCompanyByUserId(user.id);
+             setCompany(company || null);
+             if (company) {
+               localStorage.setItem('currentCompany', JSON.stringify(company));
+             }
+-          } else {
+-            setCompany(null);
+-            localStorage.removeItem('currentCompany');
+           }
+         }
+       });
+@@ -767,7 +761,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+         localStorage.setItem('currentUser', JSON.stringify(localResult.user));
+         
+         // Set company state (only for premium users)
+-        if (localResult.user.type === 'paid' && localResult.company) {
++        if (localResult.company) {
+           setCompany(localResult.company);
+           localStorage.setItem('currentCompany', JSON.stringify(localResult.company));
+         } else {
+@@ -830,15 +824,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+       localStorage.setItem('currentUser', JSON.stringify(localUser));
+ 
+       // Step 5: Set company state (only for premium users)
+-      if (localUser.type === 'paid') {
++      {
+         const company = await database.getCompanyByUserId(localUser.id);
+         setCompany(company || null);
+         if (company) {
+           localStorage.setItem('currentCompany', JSON.stringify(company));
+         }
+-      } else {
+-        setCompany(null);
+-        localStorage.removeItem('currentCompany');
+       }
+ 
+       // Step 6: Initialize sync and REPLACE all local data with Firestore data
+@@ -948,6 +939,15 @@ const AuthWrapper: React.FC<AuthWrapperProps> = ({ children }) => {
+   return <>{children}</>;
+ };
+ 
++/** companyProfile (object) wins; `company` may be an object or the plain string pmsConvertToAgency writes. */
++const pickCompany = (u: any): { name: string; address?: string; phone?: string; email?: string } | null => {
++  const p = u?.companyProfile;
++  if (p && typeof p.name === 'string' && p.name.trim()) return p;
++  const c = u?.company;
++  if (typeof c === 'string') return c.trim() ? { name: c.trim() } : null;
++  return c && typeof c.name === 'string' && c.name.trim() ? c : null;
++};
++
+ // Export helper function for SignUpScreen to use
+ export const createUserWithFirebaseAuth = async (
+   email: string,
+diff --git a/src/components/auh/SignUpScreen.tsx b/src/components/auh/SignUpScreen.tsx
+index ba31e7b..f3e433e 100644
+--- a/src/components/auh/SignUpScreen.tsx
++++ b/src/components/auh/SignUpScreen.tsx
+@@ -5,6 +5,8 @@ import { useAuth, createUserWithFirebaseAuth } from './AuthWrapper';
+ import PricingModal from '../ui/PricingPage';
+ import LegalLink from '../../pages/legal/LegalLink';
+ import { checkSafaricomPhone } from '../../utils/safaricom';
++import { callable, currentAuthUser } from '../../services/multiuser/firebase';
++import { bootstrapSession } from '../../services/multiuser/sessionStore';
+ 
+ interface SignUpScreenProps {
+   onSwitchToSignIn: () => void;
+@@ -13,6 +15,7 @@ interface SignUpScreenProps {
+ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+   const [step, setStep] = useState(1);
+   const [showPricingModal, setShowPricingModal] = useState(false);
++  const [accountType, setAccountType] = useState<'' | 'agency' | 'landlord'>('');
+   const [formData, setFormData] = useState({
+     // User details
+     name: '',
+@@ -49,6 +52,10 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+   }, []);
+ 
+   const validateStep1 = () => {
++    if (!accountType) {
++      setError('Please choose your account type: Agency or Landlord');
++      return false;
++    }
+     if (!formData.name || !formData.email || !formData.id || !formData.phone || !formData.password || !formData.confirmPassword) {
+       setError('Please fill in all required fields');
+       return false;
+@@ -115,6 +122,14 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+       return;
+     }
+ 
++    if (accountType === 'agency') {
++      const f = formData;
++      if (!f.companyName.trim() || !f.companyAddress.trim() || !f.companyPhone.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.companyEmail)) {
++        setError('Agencies must enter company name, address, phone and a valid company email. They appear on your invoices, receipts and leases.');
++        return;
++      }
++    }
++
+     setIsLoading(true);
+     setError('');
+ 
+@@ -185,6 +200,17 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+       }
+ 
+       console.log('✅ User logged in successfully');
++
++      // Step 3b: record the chosen account type (+ company) server-side. Agency conversion itself is plan-gated and runs from the session once the plan allows it.
++      const companyPayload = { name: formData.companyName.trim(), address: formData.companyAddress.trim(), phone: formData.companyPhone.trim(), email: formData.companyEmail.trim() };
++      let typeSaved = false;
++      for (let i = 0; i < 3 && !typeSaved; i++) {
++        try { await callable('pmsRecordSignupProfile')({ accountType, company: companyPayload }); typeSaved = true; }
++        catch (e) { console.error('pmsRecordSignupProfile failed', e); await new Promise((r) => setTimeout(r, 1500)); }
++      }
++      if (!typeSaved) throw new Error('Your account was created but the account type could not be saved. Sign out, sign in again and contact support if this persists.');
++      const au = currentAuthUser();
++      if (au) await bootstrapSession(au);
+       
+       // Step 4: Show pricing modal after successful signup
+       setShowPricingModal(true);
+@@ -276,6 +302,18 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+ 
+             {step === 1 ? (
+               <div className="space-y-6">
++                <div>
++                  <label className="block text-sm font-medium text-gray-700 mb-2">I am signing up as *</label>
++                  <div className="grid grid-cols-2 gap-3">
++                    {([['landlord', 'Landlord', 'I manage my own properties'], ['agency', 'Agency', 'I manage properties for landlords']] as const).map(([v, t, d]) => (
++                      <button key={v} type="button" onClick={() => setAccountType(v)} aria-pressed={accountType === v}
++                        className={`text-left p-3 rounded-xl border-2 transition-colors ${accountType === v ? 'border-purple-600 bg-purple-50' : 'border-gray-300 bg-white hover:border-purple-300'}`}>
++                        <span className="block font-semibold text-gray-900">{t}</span>
++                        <span className="block text-xs text-gray-600">{d}</span>
++                      </button>
++                    ))}
++                  </div>
++                </div>
+                 <div>
+                   <label className="block text-sm font-medium text-gray-700 mb-2">
+                     Full Name *
+@@ -417,13 +455,15 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+               <div className="space-y-6">
+                 <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl">
+                   <p className="text-sm text-blue-800">
+-                    ℹ️ Company details are optional. You can skip this step or add them later.
++                    {accountType === 'agency'
++                      ? 'ℹ️ Company details are required for agencies. They appear on your white-label invoices, receipts and leases.'
++                      : 'ℹ️ Company details are optional. Without them, your own name is used on invoices and leases.'}
+                   </p>
+                 </div>
+ 
+                 <div>
+                   <label className="block text-sm font-medium text-gray-700 mb-2">
+-                    Company/Business Name
++                    Company/Business Name{accountType === 'agency' ? ' *' : ''}
+                   </label>
+                   <div className="relative">
+                     <Briefcase className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
+@@ -432,14 +472,14 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+                       value={formData.companyName}
+                       onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
+                       className="w-full pl-11 pr-4 py-3 bg-white text-gray-900 placeholder:text-gray-400 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors"
+-                      placeholder="Enter company name (optional)"
++                      placeholder={accountType === 'agency' ? 'Enter company name' : 'Enter company name (optional)'}
+                     />
+                   </div>
+                 </div>
+ 
+                 <div>
+                   <label className="block text-sm font-medium text-gray-700 mb-2">
+-                    Company Address
++                    Company Address{accountType === 'agency' ? ' *' : ''}
+                   </label>
+                   <div className="relative">
+                     <MapPin className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
+@@ -447,7 +487,7 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+                       value={formData.companyAddress}
+                       onChange={(e) => setFormData({ ...formData, companyAddress: e.target.value })}
+                       className="w-full pl-11 pr-4 py-3 bg-white text-gray-900 placeholder:text-gray-400 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors resize-none"
+-                      placeholder="Enter company address (optional)"
++                      placeholder={accountType === 'agency' ? 'Enter company address' : 'Enter company address (optional)'}
+                       rows={3}
+                     />
+                   </div>
+@@ -455,7 +495,7 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+ 
+                 <div>
+                   <label className="block text-sm font-medium text-gray-700 mb-2">
+-                    Company Phone
++                    Company Phone{accountType === 'agency' ? ' *' : ''}
+                   </label>
+                   <div className="relative">
+                     <Phone className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
+@@ -464,14 +504,14 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+                       value={formData.companyPhone}
+                       onChange={(e) => setFormData({ ...formData, companyPhone: e.target.value })}
+                       className="w-full pl-11 pr-4 py-3 bg-white text-gray-900 placeholder:text-gray-400 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors"
+-                      placeholder="Enter company phone (optional)"
++                      placeholder={accountType === 'agency' ? 'Enter company phone' : 'Enter company phone (optional)'}
+                     />
+                   </div>
+                 </div>
+ 
+                 <div>
+                   <label className="block text-sm font-medium text-gray-700 mb-2">
+-                    Company Email
++                    Company Email{accountType === 'agency' ? ' *' : ''}
+                   </label>
+                   <div className="relative">
+                     <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
+@@ -480,7 +520,7 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
+                       value={formData.companyEmail}
+                       onChange={(e) => setFormData({ ...formData, companyEmail: e.target.value.toLowerCase() })}
+                       className="w-full pl-11 pr-4 py-3 bg-white text-gray-900 placeholder:text-gray-400 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors"
+-                      placeholder="Enter company email (optional)"
++                      placeholder={accountType === 'agency' ? 'Enter company email' : 'Enter company email (optional)'}
+                     />
+                   </div>
+                 </div>
+diff --git a/src/components/settings/BrandingSettings.tsx b/src/components/settings/BrandingSettings.tsx
+index 8c591e5..529cdc4 100644
+--- a/src/components/settings/BrandingSettings.tsx
++++ b/src/components/settings/BrandingSettings.tsx
+@@ -4,19 +4,22 @@ import {
+   type BrandProfile, canWhiteLabel, getBrandProfile, saveBrandProfile, clearBrandProfile, normalizeLogo, safeHex, LOGO_SPEC, DEFAULT_ACCENT,
+ } from '../../services/settings/BrandingSettings';
+ import { useSession } from '../../services/multiuser';
++import { useAuth } from '../auh/AuthWrapper';
+ 
+-const blank = (): BrandProfile => ({ enabled: true, displayName: '', accent: DEFAULT_ACCENT });
++const blank = (c?: { name?: string; address?: string; phone?: string; email?: string } | null): BrandProfile =>
++  ({ enabled: true, displayName: c?.name || '', address: c?.address, phone: c?.phone, email: c?.email, accent: DEFAULT_ACCENT });
+ const input = 'w-full px-3 py-2 border border-line-strong rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white';
+ 
+ // White-label editor for Pro / Business / Enterprise. Pick HO or an office, upload a logo, save.
+ const BrandingSettings: React.FC<{ user: { tier?: string } | null }> = ({ user }) => {
+   const { offices } = useSession();
++  const { company } = useAuth();
+   const [scope, setScope] = useState('ho');
+-  const [p, setP] = useState<BrandProfile>(blank());
++  const [p, setP] = useState<BrandProfile>(blank(company));
+   const [msg, setMsg] = useState('');
+   const allowed = canWhiteLabel(user);
+ 
+-  useEffect(() => { setP(getBrandProfile(scope) || blank()); setMsg(''); }, [scope]);
++  useEffect(() => { setP(getBrandProfile(scope) || (scope === 'ho' ? blank(company) : blank())); setMsg(''); }, [scope, company]);
+   const set = (k: keyof BrandProfile, v: string | boolean) => setP((s) => ({ ...s, [k]: v }));
+ 
+   const onLogo = async (f?: File) => {
+@@ -31,7 +34,7 @@ const BrandingSettings: React.FC<{ user: { tier?: string } | null }> = ({ user }
+   if (!allowed) {
+     return (
+       <div className="ui-card p-6 mb-6 flex items-center gap-2 text-ink-subtle">
+-        <Lock className="w-5 h-5" /> White-label invoices and receipts are available on Pro, Business and Enterprise plans.
++        <Lock className="w-5 h-5 shrink-0" /> <span>Custom logo and white-label invoices, receipts and leases are available on Business, Pro and Enterprise plans. Your plan: <b>{user?.tier || 'free'}</b>. Upgrade from Profile.</span>
+       </div>
+     );
+   }
+@@ -40,7 +43,7 @@ const BrandingSettings: React.FC<{ user: { tier?: string } | null }> = ({ user }
+       <input className={input} placeholder={ph} value={(p[k] as string) || ''} onChange={(e) => set(k, e.target.value)} /></div>
+   );
+   return (
+-    <div className="ui-card p-6 mb-6">
++    <div id="branding" className="ui-card p-6 mb-6">
+       <div className="flex items-center gap-2 mb-2"><Palette className="w-5 h-5 text-purple-500" /><h3 className="text-lg font-bold text-ink">White-label branding</h3></div>
+       <p className="text-sm text-ink-subtle mb-4">Your name, logo and details replace ours on invoices and receipts. Offices inherit anything you leave blank from Head Office.</p>
+       <div className="space-y-4">
+diff --git a/src/pages/Profile.tsx b/src/pages/Profile.tsx
+index 1de3add..fd6731e 100644
+--- a/src/pages/Profile.tsx
++++ b/src/pages/Profile.tsx
+@@ -7,7 +7,6 @@ import { useAuth } from '../components/auh/AuthWrapper';
+ import PricingModal from '../components/ui/PricingPage';
+ import TrialStatsBanner from '../components/ui/TrialStatsBanner';
+ import PaymentInstructionsSettings from '../components/settings/PaymentInstructionsSettings';
+-import BrandingSettings from '../components/settings/BrandingSettings';
+ 
+ // Auto-rotating marketing messages
+ const marketingMessages = [
+@@ -192,7 +191,7 @@ const Profile: React.FC = () => {
+         <div>
+         {/* Global Payment Instructions Settings */}
+         <PaymentInstructionsSettings />
+-        <BrandingSettings user={user} />
++        <Link to="/settings" className="ui-card p-4 mb-6 flex items-center justify-between text-ink font-medium"><span>Custom logo &amp; white-label branding</span><span aria-hidden>→</span></Link>
+ 
+         {/* Company Branding Section */}
+         <div className="ui-card p-6 mb-6">
+diff --git a/src/pages/leases/Leases.tsx b/src/pages/leases/Leases.tsx
+index e824559..04f2d4b 100644
+--- a/src/pages/leases/Leases.tsx
++++ b/src/pages/leases/Leases.tsx
+@@ -10,6 +10,7 @@ import { leaseApi, type Lease, type LeaseInput, type LeaseRequest } from '../../
+ import { cloneDefaults, newClause, PLACEHOLDERS, LOCKED_CLAUSE, LOCKED_CLAUSE_ID, type Clause } from '../../services/lease/defaultClauses';
+ import { generateLeasePDF } from '../../services/pdf/LeasePDF';
+ import { pdfToBase64, downloadEnhancedPDF } from '../../services/pdf/PDFService';
++import { storedPartyName } from '../../services/settings/BrandingSettings';
+ 
+ const TONE: Record<string, string> = { draft: 'bg-gray-100 text-gray-700', active: 'bg-green-100 text-green-800', expiring: 'bg-amber-100 text-amber-800', expired: 'bg-red-100 text-red-800', terminated: 'bg-gray-200 text-gray-600', renewed: 'bg-blue-100 text-blue-800' };
+ const daysLeft = (end: string) => Math.round((Date.parse(end) - Date.parse(today())) / 864e5);
+@@ -21,7 +22,7 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
+   const { data: tenants } = useAsync(() => api.tenants(), []);
+   const [f, setF] = useState<LeaseInput>(() => ({
+     id: initial.id, tenantId: initial.tenantId ?? '', propertyId: initial.propertyId ?? '', unitNumber: initial.unitNumber ?? '', propertyName: initial.propertyName ?? '', premises: initial.premises ?? '',
+-    landlordName: initial.landlordName ?? localStorage.getItem('lease.landlordName') ?? '', landlordPhone: initial.landlordPhone ?? '', tenantIdNo: initial.tenantIdNo ?? '',
++    landlordName: initial.landlordName ?? (localStorage.getItem('lease.landlordName') || storedPartyName()), landlordPhone: initial.landlordPhone ?? '', tenantIdNo: initial.tenantIdNo ?? '',
+     startDate: initial.startDate ?? today(), endDate: initial.endDate ?? addMonths(today(), 12), rent: initial.rent ?? 0, deposit: initial.deposit ?? 0, dueDay: initial.dueDay ?? 5, noticeDays: initial.noticeDays ?? 30,
+     clauses: (initial.clauses?.length ? initial.clauses : cloneDefaults()).filter((c) => c.id !== LOCKED_CLAUSE_ID),
+   }));
+diff --git a/src/pages/settings/Settings.tsx b/src/pages/settings/Settings.tsx
+index 8dd2f69..cf6c19e 100644
+--- a/src/pages/settings/Settings.tsx
++++ b/src/pages/settings/Settings.tsx
+@@ -3,9 +3,12 @@ import React, { useCallback, useEffect, useState } from 'react';
+ import { Link } from 'react-router-dom';
+ import { Settings as SettingsIcon, Copy, Lock, LifeBuoy, Loader2, Plus, Trash2, UserCheck, ScrollText } from 'lucide-react';
+ import LegalLink from '../legal/LegalLink';
++import BrandingSettings from '../../components/settings/BrandingSettings';
++import { useAuth } from '../../components/auh/AuthWrapper';
+ import { addSupportAgent, DESK_TOP_CODE, errorText, listSupportAgents, removeSupportAgent, type SupportAgentsState } from '../../services/desk';
+ 
+ const Settings: React.FC = () => {
++  const { user } = useAuth();
+   const [state, setState] = useState<SupportAgentsState | null>(null);
+   const [loadError, setLoadError] = useState('');
+   const [code, setCode] = useState('');
+@@ -48,6 +51,7 @@ const Settings: React.FC = () => {
+     <>
+     <PageHeader title="Settings" subtitle="Account and preferences" icon={SettingsIcon} />
+     <div className="mx-auto max-w-3xl space-y-6">
++      <BrandingSettings user={user} />
+ 
+       {loadError && (
+         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+diff --git a/src/services/lease/autoLease.ts b/src/services/lease/autoLease.ts
+index 5ec6d10..6b968a4 100644
+--- a/src/services/lease/autoLease.ts
++++ b/src/services/lease/autoLease.ts
+@@ -6,6 +6,7 @@ import { leaseApi } from './leaseApi';
+ import { cloneDefaults } from './defaultClauses';
+ import { generateLeasePDF } from '../pdf/LeasePDF';
+ import { pdfToBase64 } from '../pdf/PDFService';
++import { storedPartyName } from '../settings/BrandingSettings';
+ 
+ /** true: create + generate the agreement PDF and send the tenant the link. false: only save the draft. */
+ const AUTO_ISSUE = true;
+@@ -18,7 +19,7 @@ export async function autoCreateLease(t: { id: number | string; propertyId: numb
+     const property = await database.getPropertyById(t.propertyId);
+     const start = t.leaseStart || iso(new Date());
+     const end = t.leaseEnd && t.leaseEnd > start ? t.leaseEnd : addMonths(start, 12);
+-    const landlordName = (localStorage.getItem('lease.landlordName') || '').trim();
++    const landlordName = (localStorage.getItem('lease.landlordName') || storedPartyName() || '').trim();
+     const input = {
+       tenantId: t.id, propertyId: t.propertyId, unitNumber: t.unitNumber || '', propertyName: property?.name || '', premises: property?.name || '',
+       landlordName: landlordName || 'The Landlord', tenantIdNo: t.nationalId != null ? String(t.nationalId) : '', startDate: start, endDate: end,
+diff --git a/src/services/multiuser/sessionStore.ts b/src/services/multiuser/sessionStore.ts
+index fa05b7a..938dad3 100644
+--- a/src/services/multiuser/sessionStore.ts
++++ b/src/services/multiuser/sessionStore.ts
+@@ -118,6 +118,13 @@ export async function bootstrapSession(user: User): Promise<Record<string, unkno
+ 
+     const rootSnap = await getDoc(doc(fdb(), 'users', rootId));
+     const root = (rootSnap.data() ?? {}) as Record<string, unknown>;
++    if (!isMember && root.signupAccountType === 'agency' && root.accountType !== 'agency' && asPlan(root.tier) !== 'free') {
++      const nm = String((root.companyProfile as { name?: string } | undefined)?.name ?? '').trim();
++      if (nm) {
++        try { await callable('pmsConvertToAgency')({ confirmHeadOfficeAdmin: true, companyName: nm }); root.accountType = 'agency'; root.multiUser = true; }
++        catch { /* plan does not include agency yet, or landlord staff must be removed first: stays a landlord account, retried next session */ }
++      }
++    }
+     let offices: Office[] = [];
+     try {
+       offices = (await getDocs(collection(fdb(), 'users', rootId, 'offices'))).docs.map((d) => ({ id: d.id, ...(d.data() as object) }) as Office);
+diff --git a/src/services/pdf/PDFService.tsx b/src/services/pdf/PDFService.tsx
+index 2f5f21d..7bccb15 100644
+--- a/src/services/pdf/PDFService.tsx
++++ b/src/services/pdf/PDFService.tsx
+@@ -101,7 +101,7 @@ async function renderInvoice(inv: InvoiceWithDetails, prop: Property, brand: Res
+     try { const img = await doc.embedPng(b64(brand.logo)); page.drawImage(img, { x: M, y: y - LOGO_SPEC.PT_H, width: LOGO_SPEC.PT_W, height: LOGO_SPEC.PT_H }); } catch { c.t(fit(c.b, clean(brand.displayName), 16, 240), M, y - 24, 16, true, acc); }
+   } else c.t(fit(c.b, clean(brand.displayName), 16, 240), M, y - 24, 16, true, acc);
+   y -= LOGO_SPEC.PT_H + 14;
+-  const issuer = [brand.logo ? clean(brand.displayName) : '', clean(brand.officeName), ...wrap(c.f, clean(brand.address), 8.5, 230, 2),
++  const issuer = [!brand.whiteLabel && brand.partyName ? 'On behalf of ' + clean(brand.partyName) : '', brand.logo ? clean(brand.displayName) : '', clean(brand.officeName), ...wrap(c.f, clean(brand.address), 8.5, 230, 2),
+     [clean(brand.phone), clean(brand.email)].filter(Boolean).join('  |  '), clean(brand.website),
+     [brand.taxPin ? 'PIN ' + clean(brand.taxPin) : '', brand.regNo ? 'Reg ' + clean(brand.regNo) : ''].filter(Boolean).join('  |  ')].filter(Boolean).slice(0, 6);
+   issuer.forEach((l, i) => { c.t(fit(c.f, l, 8.5, 250), M, y, 8.5, i === 0 && !!brand.logo, i === 0 && brand.logo ? INK : MUTED); y -= 11.5; });
+@@ -182,7 +182,7 @@ async function renderInvoice(inv: InvoiceWithDetails, prop: Property, brand: Res
+ }
+ 
+ export async function generateEnhancedInvoicePDF(
+-  invoice: InvoiceWithDetails, property: Property, companyInfo: CompanyInfo, options: PDFGenerationOptions = {}, user?: { tier?: string } | null,
++  invoice: InvoiceWithDetails, property: Property, companyInfo: CompanyInfo, options: PDFGenerationOptions = {}, user?: { tier?: string; name?: string } | null,
+ ): Promise<Uint8Array> {
+   try {
+     const brand = resolveBrand(user, property.officeId, companyInfo);
+@@ -198,10 +198,9 @@ export function validateInvoiceData(invoice: InvoiceWithDetails, property: Prope
+   return !!(invoice && property && invoice.invoiceNumber && invoice.tenantName && property.name && invoice.billingMonth);
+ }
+ export async function generatePDFWithErrorHandling(
+-  invoice: InvoiceWithDetails, property: Property, companyInfo: CompanyInfo, options: PDFGenerationOptions = {}, user?: { tier?: string } | null,
++  invoice: InvoiceWithDetails, property: Property, companyInfo: CompanyInfo, options: PDFGenerationOptions = {}, user?: { tier?: string; name?: string } | null,
+ ): Promise<Uint8Array> {
+   if (!validateInvoiceData(invoice, property)) throw new Error('Invalid invoice data. Please ensure all required fields are filled.');
+-  if (!companyInfo.name) throw new Error('Company name is required for PDF generation.');
+   return generateEnhancedInvoicePDF(invoice, property, companyInfo, options, user);
+ }
+ 
+diff --git a/src/services/settings/BrandingSettings.ts b/src/services/settings/BrandingSettings.ts
+index a749425..53b0bf6 100644
+--- a/src/services/settings/BrandingSettings.ts
++++ b/src/services/settings/BrandingSettings.ts
+@@ -2,7 +2,7 @@
+ // One profile per scope: 'ho' (head office / company) or an office id. Stored locally, like invoices.
+ // Resolution for a property: its office profile -> HO profile -> company record -> Plot Yangu defaults.
+ 
+-export const WHITE_LABEL_TIERS = ['pro', 'business', 'enterprise'] as const;
++export const WHITE_LABEL_TIERS = ['pro', 'business', 'enterprise', 'custom'] as const;
+ export const canWhiteLabel = (user?: { tier?: string } | null): boolean =>
+   !!user && (WHITE_LABEL_TIERS as readonly string[]).includes(String(user.tier));
+ 
+@@ -31,7 +31,19 @@ export interface BrandProfile {
+   footerNote?: string;
+ }
+ 
+-export type ResolvedBrand = BrandProfile & { whiteLabel: boolean };
++export type ResolvedBrand = BrandProfile & { whiteLabel: boolean; partyName?: string };
++
++/** The landlord / agency name for documents: HO brand name -> company name -> the owner's own name. Never blank for a signed-in owner. */
++export function storedPartyName(): string {
++  try {
++    const hoName = getBrandProfile('ho');
++    if (hoName?.enabled && hoName.displayName?.trim()) return hoName.displayName.trim();
++    const co = JSON.parse(localStorage.getItem('currentCompany') || 'null') as { name?: string } | null;
++    if (co?.name?.trim()) return co.name.trim();
++    const u = JSON.parse(localStorage.getItem('currentUser') || 'null') as { name?: string } | null;
++    return (u?.name || '').trim();
++  } catch { return ''; }
++}
+ 
+ export const DEFAULT_ACCENT = '#7A3E8E';
+ const key = (scope: string) => `py_brand_v1:${scope || 'ho'}`;
+@@ -47,12 +59,13 @@ export function clearBrandProfile(scope: string): void { localStorage.removeItem
+ export const safeHex = (h?: string): string => (/^#[0-9a-f]{6}$/i.test(h || '') ? (h as string) : DEFAULT_ACCENT);
+ 
+ export function resolveBrand(
+-  user: { tier?: string } | null | undefined,
++  user: { tier?: string; name?: string } | null | undefined,
+   officeId: string | undefined,
+   company?: { name?: string; address?: string; phone?: string; email?: string; website?: string } | null,
+ ): ResolvedBrand {
++  const partyName = (company?.name || user?.name || '').trim() || undefined;
+   const fallback: ResolvedBrand = {
+-    whiteLabel: false, enabled: false, displayName: 'PLOT YANGU', accent: DEFAULT_ACCENT,
++    partyName, whiteLabel: false, enabled: false, displayName: 'PLOT YANGU', accent: DEFAULT_ACCENT,
+     address: company?.address || 'Naivasha, Nakuru, Kenya', phone: company?.phone || '+254 791 286 165',
+     email: company?.email || 'info@samuhia.co.ke', website: company?.website,
+   };
+@@ -68,8 +81,8 @@ export function resolveBrand(
+       footerNote: inherit('footerNote'),
+     };
+   }
+-  if (company?.name) {
+-    return { ...fallback, whiteLabel: true, enabled: true, displayName: company.name, accent: DEFAULT_ACCENT };
++  if (partyName) {
++    return { ...fallback, whiteLabel: true, enabled: true, displayName: partyName, accent: DEFAULT_ACCENT };
+   }
+   return fallback;
+ }
+diff --git a/whatsapp/src/index.ts b/whatsapp/src/index.ts
+index d17956d..f4d86ee 100644
+--- a/whatsapp/src/index.ts
++++ b/whatsapp/src/index.ts
+@@ -1643,6 +1643,42 @@ export const allocatePropertyOwnerId = onCall({
+   return { ownerId };
+ });
+ 
++/**
++ * Records what the owner chose at sign-up (agency | landlord) and the company details that drive white-label invoices,
++ * receipts and leases. It deliberately does NOT set accountType / multiUser: the real conversion is PAY's
++ * pmsConvertToAgency (plan-gated, sets hoAdminUid and member counts). PMS calls that once the plan allows it.
++ * Writes signupAccountType + companyProfile (an object; the legacy `company` field may hold a plain string after a
++ * conversion). Owner only; an already-converted agency cannot be switched back.
++ */
++export const pmsRecordSignupProfile = onCall({
++  timeoutSeconds: 30,
++  memory: "256MiB",
++  maxInstances: 10,
++  region: "africa-south1",
++  cors: true,
++}, async (request: CallableRequest<{ accountType?: string; company?: { name?: string; address?: string; phone?: string; email?: string } }>) => {
++  if (!request.auth) throw new HttpsError("unauthenticated", "Please sign in");
++  if (request.auth.token.role === "member") throw new HttpsError("permission-denied", "Only the account owner can do this");
++  const type = request.data?.accountType;
++  if (type !== "agency" && type !== "landlord") throw new HttpsError("invalid-argument", "Choose Agency or Landlord");
++  const clip = (v: unknown, n = 200) => String(v ?? "").trim().slice(0, n);
++  const c = request.data?.company ?? {};
++  const company = { name: clip(c.name), address: clip(c.address, 300), phone: clip(c.phone, 30), email: clip(c.email, 120).toLowerCase() };
++  if (type === "agency" && (company.name.length < 2 || !company.address || !company.phone || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(company.email))) {
++    throw new HttpsError("invalid-argument", "Agencies must provide company name, address, phone and a valid email");
++  }
++  const uid = request.auth.uid;
++  const rootId = String(request.auth.token.agentId || uid);
++  const ref = db.collection("users").doc(rootId);
++  const d = (await ref.get()).data();
++  if (!d || !(rootId === uid || d.firebaseAuthUid === uid)) throw new HttpsError("permission-denied", "You cannot manage this account");
++  if (d.accountType === "agency" && type !== "agency") throw new HttpsError("failed-precondition", "This account is already an agency");
++  const patch: Record<string, unknown> = { signupAccountType: type, signupProfileAt: FieldValue.serverTimestamp() };
++  if (company.name) patch.companyProfile = company;
++  await ref.set(patch, { merge: true });
++  return { ok: true };
++});
++
+ export const processWebSubscription = onCall({
+   timeoutSeconds: 60,
+   memory: "512MiB",

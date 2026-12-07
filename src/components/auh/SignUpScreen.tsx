@@ -5,6 +5,8 @@ import { useAuth, createUserWithFirebaseAuth } from './AuthWrapper';
 import PricingModal from '../ui/PricingPage';
 import LegalLink from '../../pages/legal/LegalLink';
 import { checkSafaricomPhone } from '../../utils/safaricom';
+import { callable, currentAuthUser } from '../../services/multiuser/firebase';
+import { bootstrapSession } from '../../services/multiuser/sessionStore';
 
 interface SignUpScreenProps {
   onSwitchToSignIn: () => void;
@@ -13,6 +15,7 @@ interface SignUpScreenProps {
 const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
   const [step, setStep] = useState(1);
   const [showPricingModal, setShowPricingModal] = useState(false);
+  const [accountType, setAccountType] = useState<'' | 'agency' | 'landlord'>('');
   const [formData, setFormData] = useState({
     // User details
     name: '',
@@ -49,6 +52,10 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
   }, []);
 
   const validateStep1 = () => {
+    if (!accountType) {
+      setError('Please choose your account type: Agency or Landlord');
+      return false;
+    }
     if (!formData.name || !formData.email || !formData.id || !formData.phone || !formData.password || !formData.confirmPassword) {
       setError('Please fill in all required fields');
       return false;
@@ -113,6 +120,14 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
       alert('⚠️ Internet connection required to create a new account. Please check your connection and try again.');
       setError('No internet connection. Please connect to the internet to create your account.');
       return;
+    }
+
+    if (accountType === 'agency') {
+      const f = formData;
+      if (!f.companyName.trim() || !f.companyAddress.trim() || !f.companyPhone.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.companyEmail)) {
+        setError('Agencies must enter company name, address, phone and a valid company email. They appear on your invoices, receipts and leases.');
+        return;
+      }
     }
 
     setIsLoading(true);
@@ -185,6 +200,17 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
       }
 
       console.log('✅ User logged in successfully');
+
+      // Step 3b: record the chosen account type (+ company) server-side. Agency conversion itself is plan-gated and runs from the session once the plan allows it.
+      const companyPayload = { name: formData.companyName.trim(), address: formData.companyAddress.trim(), phone: formData.companyPhone.trim(), email: formData.companyEmail.trim() };
+      let typeSaved = false;
+      for (let i = 0; i < 3 && !typeSaved; i++) {
+        try { await callable('pmsRecordSignupProfile')({ accountType, company: companyPayload }); typeSaved = true; }
+        catch (e) { console.error('pmsRecordSignupProfile failed', e); await new Promise((r) => setTimeout(r, 1500)); }
+      }
+      if (!typeSaved) throw new Error('Your account was created but the account type could not be saved. Sign out, sign in again and contact support if this persists.');
+      const au = currentAuthUser();
+      if (au) await bootstrapSession(au);
       
       // Step 4: Show pricing modal after successful signup
       setShowPricingModal(true);
@@ -276,6 +302,18 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
 
             {step === 1 ? (
               <div className="space-y-6">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">I am signing up as *</label>
+                  <div className="grid grid-cols-2 gap-3">
+                    {([['landlord', 'Landlord', 'I manage my own properties'], ['agency', 'Agency', 'I manage properties for landlords']] as const).map(([v, t, d]) => (
+                      <button key={v} type="button" onClick={() => setAccountType(v)} aria-pressed={accountType === v}
+                        className={`text-left p-3 rounded-xl border-2 transition-colors ${accountType === v ? 'border-purple-600 bg-purple-50' : 'border-gray-300 bg-white hover:border-purple-300'}`}>
+                        <span className="block font-semibold text-gray-900">{t}</span>
+                        <span className="block text-xs text-gray-600">{d}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
                     Full Name *
@@ -417,13 +455,15 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
               <div className="space-y-6">
                 <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl">
                   <p className="text-sm text-blue-800">
-                    ℹ️ Company details are optional. You can skip this step or add them later.
+                    {accountType === 'agency'
+                      ? 'ℹ️ Company details are required for agencies. They appear on your white-label invoices, receipts and leases.'
+                      : 'ℹ️ Company details are optional. Without them, your own name is used on invoices and leases.'}
                   </p>
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Company/Business Name
+                    Company/Business Name{accountType === 'agency' ? ' *' : ''}
                   </label>
                   <div className="relative">
                     <Briefcase className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
@@ -432,14 +472,14 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
                       value={formData.companyName}
                       onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
                       className="w-full pl-11 pr-4 py-3 bg-white text-gray-900 placeholder:text-gray-400 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors"
-                      placeholder="Enter company name (optional)"
+                      placeholder={accountType === 'agency' ? 'Enter company name' : 'Enter company name (optional)'}
                     />
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Company Address
+                    Company Address{accountType === 'agency' ? ' *' : ''}
                   </label>
                   <div className="relative">
                     <MapPin className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
@@ -447,7 +487,7 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
                       value={formData.companyAddress}
                       onChange={(e) => setFormData({ ...formData, companyAddress: e.target.value })}
                       className="w-full pl-11 pr-4 py-3 bg-white text-gray-900 placeholder:text-gray-400 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors resize-none"
-                      placeholder="Enter company address (optional)"
+                      placeholder={accountType === 'agency' ? 'Enter company address' : 'Enter company address (optional)'}
                       rows={3}
                     />
                   </div>
@@ -455,7 +495,7 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Company Phone
+                    Company Phone{accountType === 'agency' ? ' *' : ''}
                   </label>
                   <div className="relative">
                     <Phone className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
@@ -464,14 +504,14 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
                       value={formData.companyPhone}
                       onChange={(e) => setFormData({ ...formData, companyPhone: e.target.value })}
                       className="w-full pl-11 pr-4 py-3 bg-white text-gray-900 placeholder:text-gray-400 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors"
-                      placeholder="Enter company phone (optional)"
+                      placeholder={accountType === 'agency' ? 'Enter company phone' : 'Enter company phone (optional)'}
                     />
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Company Email
+                    Company Email{accountType === 'agency' ? ' *' : ''}
                   </label>
                   <div className="relative">
                     <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
@@ -480,7 +520,7 @@ const SignUpScreen: React.FC<SignUpScreenProps> = ({ onSwitchToSignIn }) => {
                       value={formData.companyEmail}
                       onChange={(e) => setFormData({ ...formData, companyEmail: e.target.value.toLowerCase() })}
                       className="w-full pl-11 pr-4 py-3 bg-white text-gray-900 placeholder:text-gray-400 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors"
-                      placeholder="Enter company email (optional)"
+                      placeholder={accountType === 'agency' ? 'Enter company email' : 'Enter company email (optional)'}
                     />
                   </div>
                 </div>

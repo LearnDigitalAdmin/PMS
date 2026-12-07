@@ -101,7 +101,7 @@ async function renderInvoice(inv: InvoiceWithDetails, prop: Property, brand: Res
     try { const img = await doc.embedPng(b64(brand.logo)); page.drawImage(img, { x: M, y: y - LOGO_SPEC.PT_H, width: LOGO_SPEC.PT_W, height: LOGO_SPEC.PT_H }); } catch { c.t(fit(c.b, clean(brand.displayName), 16, 240), M, y - 24, 16, true, acc); }
   } else c.t(fit(c.b, clean(brand.displayName), 16, 240), M, y - 24, 16, true, acc);
   y -= LOGO_SPEC.PT_H + 14;
-  const issuer = [brand.logo ? clean(brand.displayName) : '', clean(brand.officeName), ...wrap(c.f, clean(brand.address), 8.5, 230, 2),
+  const issuer = [!brand.whiteLabel && brand.partyName ? 'On behalf of ' + clean(brand.partyName) : '', brand.logo ? clean(brand.displayName) : '', clean(brand.officeName), ...wrap(c.f, clean(brand.address), 8.5, 230, 2),
     [clean(brand.phone), clean(brand.email)].filter(Boolean).join('  |  '), clean(brand.website),
     [brand.taxPin ? 'PIN ' + clean(brand.taxPin) : '', brand.regNo ? 'Reg ' + clean(brand.regNo) : ''].filter(Boolean).join('  |  ')].filter(Boolean).slice(0, 6);
   issuer.forEach((l, i) => { c.t(fit(c.f, l, 8.5, 250), M, y, 8.5, i === 0 && !!brand.logo, i === 0 && brand.logo ? INK : MUTED); y -= 11.5; });
@@ -182,7 +182,7 @@ async function renderInvoice(inv: InvoiceWithDetails, prop: Property, brand: Res
 }
 
 export async function generateEnhancedInvoicePDF(
-  invoice: InvoiceWithDetails, property: Property, companyInfo: CompanyInfo, options: PDFGenerationOptions = {}, user?: { tier?: string } | null,
+  invoice: InvoiceWithDetails, property: Property, companyInfo: CompanyInfo, options: PDFGenerationOptions = {}, user?: { tier?: string; name?: string } | null,
 ): Promise<Uint8Array> {
   try {
     const brand = resolveBrand(user, property.officeId, companyInfo);
@@ -198,10 +198,9 @@ export function validateInvoiceData(invoice: InvoiceWithDetails, property: Prope
   return !!(invoice && property && invoice.invoiceNumber && invoice.tenantName && property.name && invoice.billingMonth);
 }
 export async function generatePDFWithErrorHandling(
-  invoice: InvoiceWithDetails, property: Property, companyInfo: CompanyInfo, options: PDFGenerationOptions = {}, user?: { tier?: string } | null,
+  invoice: InvoiceWithDetails, property: Property, companyInfo: CompanyInfo, options: PDFGenerationOptions = {}, user?: { tier?: string; name?: string } | null,
 ): Promise<Uint8Array> {
   if (!validateInvoiceData(invoice, property)) throw new Error('Invalid invoice data. Please ensure all required fields are filled.');
-  if (!companyInfo.name) throw new Error('Company name is required for PDF generation.');
   return generateEnhancedInvoicePDF(invoice, property, companyInfo, options, user);
 }
 

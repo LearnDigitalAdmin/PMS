@@ -6,6 +6,7 @@ import { leaseApi } from './leaseApi';
 import { cloneDefaults } from './defaultClauses';
 import { generateLeasePDF } from '../pdf/LeasePDF';
 import { pdfToBase64 } from '../pdf/PDFService';
+import { storedPartyName } from '../settings/BrandingSettings';
 
 /** true: create + generate the agreement PDF and send the tenant the link. false: only save the draft. */
 const AUTO_ISSUE = true;
@@ -18,7 +19,7 @@ export async function autoCreateLease(t: { id: number | string; propertyId: numb
     const property = await database.getPropertyById(t.propertyId);
     const start = t.leaseStart || iso(new Date());
     const end = t.leaseEnd && t.leaseEnd > start ? t.leaseEnd : addMonths(start, 12);
-    const landlordName = (localStorage.getItem('lease.landlordName') || '').trim();
+    const landlordName = (localStorage.getItem('lease.landlordName') || storedPartyName() || '').trim();
     const input = {
       tenantId: t.id, propertyId: t.propertyId, unitNumber: t.unitNumber || '', propertyName: property?.name || '', premises: property?.name || '',
       landlordName: landlordName || 'The Landlord', tenantIdNo: t.nationalId != null ? String(t.nationalId) : '', startDate: start, endDate: end,

@@ -4,19 +4,22 @@ import {
   type BrandProfile, canWhiteLabel, getBrandProfile, saveBrandProfile, clearBrandProfile, normalizeLogo, safeHex, LOGO_SPEC, DEFAULT_ACCENT,
 } from '../../services/settings/BrandingSettings';
 import { useSession } from '../../services/multiuser';
+import { useAuth } from '../auh/AuthWrapper';
 
-const blank = (): BrandProfile => ({ enabled: true, displayName: '', accent: DEFAULT_ACCENT });
+const blank = (c?: { name?: string; address?: string; phone?: string; email?: string } | null): BrandProfile =>
+  ({ enabled: true, displayName: c?.name || '', address: c?.address, phone: c?.phone, email: c?.email, accent: DEFAULT_ACCENT });
 const input = 'w-full px-3 py-2 border border-line-strong rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white';
 
 // White-label editor for Pro / Business / Enterprise. Pick HO or an office, upload a logo, save.
 const BrandingSettings: React.FC<{ user: { tier?: string } | null }> = ({ user }) => {
   const { offices } = useSession();
+  const { company } = useAuth();
   const [scope, setScope] = useState('ho');
-  const [p, setP] = useState<BrandProfile>(blank());
+  const [p, setP] = useState<BrandProfile>(blank(company));
   const [msg, setMsg] = useState('');
   const allowed = canWhiteLabel(user);
 
-  useEffect(() => { setP(getBrandProfile(scope) || blank()); setMsg(''); }, [scope]);
+  useEffect(() => { setP(getBrandProfile(scope) || (scope === 'ho' ? blank(company) : blank())); setMsg(''); }, [scope, company]);
   const set = (k: keyof BrandProfile, v: string | boolean) => setP((s) => ({ ...s, [k]: v }));
 
   const onLogo = async (f?: File) => {
@@ -31,7 +34,7 @@ const BrandingSettings: React.FC<{ user: { tier?: string } | null }> = ({ user }
   if (!allowed) {
     return (
       <div className="ui-card p-6 mb-6 flex items-center gap-2 text-ink-subtle">
-        <Lock className="w-5 h-5" /> White-label invoices and receipts are available on Pro, Business and Enterprise plans.
+        <Lock className="w-5 h-5 shrink-0" /> <span>Custom logo and white-label invoices, receipts and leases are available on Business, Pro and Enterprise plans. Your plan: <b>{user?.tier || 'free'}</b>. Upgrade from Profile.</span>
       </div>
     );
   }
@@ -40,7 +43,7 @@ const BrandingSettings: React.FC<{ user: { tier?: string } | null }> = ({ user }
       <input className={input} placeholder={ph} value={(p[k] as string) || ''} onChange={(e) => set(k, e.target.value)} /></div>
   );
   return (
-    <div className="ui-card p-6 mb-6">
+    <div id="branding" className="ui-card p-6 mb-6">
       <div className="flex items-center gap-2 mb-2"><Palette className="w-5 h-5 text-purple-500" /><h3 className="text-lg font-bold text-ink">White-label branding</h3></div>
       <p className="text-sm text-ink-subtle mb-4">Your name, logo and details replace ours on invoices and receipts. Offices inherit anything you leave blank from Head Office.</p>
       <div className="space-y-4">

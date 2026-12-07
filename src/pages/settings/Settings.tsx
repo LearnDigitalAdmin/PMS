@@ -3,9 +3,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Settings as SettingsIcon, Copy, Lock, LifeBuoy, Loader2, Plus, Trash2, UserCheck, ScrollText } from 'lucide-react';
 import LegalLink from '../legal/LegalLink';
+import BrandingSettings from '../../components/settings/BrandingSettings';
+import { useAuth } from '../../components/auh/AuthWrapper';
 import { addSupportAgent, DESK_TOP_CODE, errorText, listSupportAgents, removeSupportAgent, type SupportAgentsState } from '../../services/desk';
 
 const Settings: React.FC = () => {
+  const { user } = useAuth();
   const [state, setState] = useState<SupportAgentsState | null>(null);
   const [loadError, setLoadError] = useState('');
   const [code, setCode] = useState('');
@@ -48,6 +51,7 @@ const Settings: React.FC = () => {
     <>
     <PageHeader title="Settings" subtitle="Account and preferences" icon={SettingsIcon} />
     <div className="mx-auto max-w-3xl space-y-6">
+      <BrandingSettings user={user} />
 
       {loadError && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">

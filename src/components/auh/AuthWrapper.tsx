@@ -171,8 +171,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       if (refreshedUser) {
         updateUserState(refreshedUser);
         
-        // Refresh company if user is premium
-        if (refreshedUser.type === 'paid') {
+        // Refresh company (every tier: it carries the landlord / agency name for invoices and leases)
+        {
           const refreshedCompany = await database.getCompanyByUserId(refreshedUser.id);
           setCompany(refreshedCompany || null);
           
@@ -181,10 +181,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           } else {
             localStorage.removeItem('currentCompany');
           }
-        } else {
-          // Free users don't have companies
-          setCompany(null);
-          localStorage.removeItem('currentCompany');
         }
       }
     } catch (error) {
@@ -412,6 +408,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     try {
       // A member signs in to the ROOT account they were added to (see multiuser/memberLogin.ts); everyone else passes through.
       firestoreUser = await adaptMemberLogin(firestoreUser);
+      const fco = pickCompany(firestoreUser);
       console.log('Creating/updating local user from Firestore data - COMPLETE REPLACEMENT');
       
       // Check if user already exists locally (by ID or email)
@@ -451,21 +448,21 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         await database.db!.run(updateHashQuery, [localHash, existingUser.id]);
 
         // Handle company data for paid users
-        if (firestoreUser.company && firestoreUser.type === 'paid') {
+        if (fco) {
           const existingCompany = await database.getCompanyByUserId(existingUser.id);
           if (existingCompany) {
             await database.updateCompany(existingCompany.id, {
-              name: firestoreUser.company.name,
-              address: firestoreUser.company.address || '',
-              phone: firestoreUser.company.phone || '',
-              email: firestoreUser.company.email || ''
+              name: fco.name,
+              address: fco.address || '',
+              phone: fco.phone || '',
+              email: fco.email || ''
             });
           } else {
             await database.createCompany(existingUser.id, {
-              name: firestoreUser.company.name,
-              address: firestoreUser.company.address || '',
-              phone: firestoreUser.company.phone || '',
-              email: firestoreUser.company.email || ''
+              name: fco.name,
+              address: fco.address || '',
+              phone: fco.phone || '',
+              email: fco.email || ''
             });
           }
         }
@@ -486,11 +483,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           type: firestoreUser.type || 'free',
           tier: firestoreUser.tier || 'free'
         },
-        company: firestoreUser.company && firestoreUser.type === 'paid' ? {
-          name: firestoreUser.company.name,
-          address: firestoreUser.company.address || '',
-          phone: firestoreUser.company.phone || '',
-          email: firestoreUser.company.email || ''
+        company: fco ? {
+          name: fco.name,
+          address: fco.address || '',
+          phone: fco.phone || '',
+          email: fco.email || ''
         } : undefined
       };
 
@@ -564,7 +561,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
               setUser(dbUser);
               
               // For premium users, load company
-              if (dbUser.type === 'paid') {
+              {
                 let companyData: Company | null = null;
                 
                 if (savedCompany) {
@@ -706,15 +703,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           }
           
           // Refresh company if needed
-          if (updatedUser.type === 'paid') {
+          {
             const company = await database.getCompanyByUserId(user.id);
             setCompany(company || null);
             if (company) {
               localStorage.setItem('currentCompany', JSON.stringify(company));
             }
-          } else {
-            setCompany(null);
-            localStorage.removeItem('currentCompany');
           }
         }
       });
@@ -767,7 +761,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         localStorage.setItem('currentUser', JSON.stringify(localResult.user));
         
         // Set company state (only for premium users)
-        if (localResult.user.type === 'paid' && localResult.company) {
+        if (localResult.company) {
           setCompany(localResult.company);
           localStorage.setItem('currentCompany', JSON.stringify(localResult.company));
         } else {
@@ -830,15 +824,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       localStorage.setItem('currentUser', JSON.stringify(localUser));
 
       // Step 5: Set company state (only for premium users)
-      if (localUser.type === 'paid') {
+      {
         const company = await database.getCompanyByUserId(localUser.id);
         setCompany(company || null);
         if (company) {
           localStorage.setItem('currentCompany', JSON.stringify(company));
         }
-      } else {
-        setCompany(null);
-        localStorage.removeItem('currentCompany');
       }
 
       // Step 6: Initialize sync and REPLACE all local data with Firestore data
@@ -946,6 +937,15 @@ const AuthWrapper: React.FC<AuthWrapperProps> = ({ children }) => {
   }
 
   return <>{children}</>;
+};
+
+/** companyProfile (object) wins; `company` may be an object or the plain string pmsConvertToAgency writes. */
+const pickCompany = (u: any): { name: string; address?: string; phone?: string; email?: string } | null => {
+  const p = u?.companyProfile;
+  if (p && typeof p.name === 'string' && p.name.trim()) return p;
+  const c = u?.company;
+  if (typeof c === 'string') return c.trim() ? { name: c.trim() } : null;
+  return c && typeof c.name === 'string' && c.name.trim() ? c : null;
 };
 
 // Export helper function for SignUpScreen to use

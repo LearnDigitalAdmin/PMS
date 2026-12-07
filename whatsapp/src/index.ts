@@ -1643,6 +1643,42 @@ export const allocatePropertyOwnerId = onCall({
   return { ownerId };
 });
 
+/**
+ * Records what the owner chose at sign-up (agency | landlord) and the company details that drive white-label invoices,
+ * receipts and leases. It deliberately does NOT set accountType / multiUser: the real conversion is PAY's
+ * pmsConvertToAgency (plan-gated, sets hoAdminUid and member counts). PMS calls that once the plan allows it.
+ * Writes signupAccountType + companyProfile (an object; the legacy `company` field may hold a plain string after a
+ * conversion). Owner only; an already-converted agency cannot be switched back.
+ */
+export const pmsRecordSignupProfile = onCall({
+  timeoutSeconds: 30,
+  memory: "256MiB",
+  maxInstances: 10,
+  region: "africa-south1",
+  cors: true,
+}, async (request: CallableRequest<{ accountType?: string; company?: { name?: string; address?: string; phone?: string; email?: string } }>) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Please sign in");
+  if (request.auth.token.role === "member") throw new HttpsError("permission-denied", "Only the account owner can do this");
+  const type = request.data?.accountType;
+  if (type !== "agency" && type !== "landlord") throw new HttpsError("invalid-argument", "Choose Agency or Landlord");
+  const clip = (v: unknown, n = 200) => String(v ?? "").trim().slice(0, n);
+  const c = request.data?.company ?? {};
+  const company = { name: clip(c.name), address: clip(c.address, 300), phone: clip(c.phone, 30), email: clip(c.email, 120).toLowerCase() };
+  if (type === "agency" && (company.name.length < 2 || !company.address || !company.phone || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(company.email))) {
+    throw new HttpsError("invalid-argument", "Agencies must provide company name, address, phone and a valid email");
+  }
+  const uid = request.auth.uid;
+  const rootId = String(request.auth.token.agentId || uid);
+  const ref = db.collection("users").doc(rootId);
+  const d = (await ref.get()).data();
+  if (!d || !(rootId === uid || d.firebaseAuthUid === uid)) throw new HttpsError("permission-denied", "You cannot manage this account");
+  if (d.accountType === "agency" && type !== "agency") throw new HttpsError("failed-precondition", "This account is already an agency");
+  const patch: Record<string, unknown> = { signupAccountType: type, signupProfileAt: FieldValue.serverTimestamp() };
+  if (company.name) patch.companyProfile = company;
+  await ref.set(patch, { merge: true });
+  return { ok: true };
+});
+
 export const processWebSubscription = onCall({
   timeoutSeconds: 60,
   memory: "512MiB",

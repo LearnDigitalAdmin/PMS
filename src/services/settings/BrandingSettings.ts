@@ -2,7 +2,7 @@
 // One profile per scope: 'ho' (head office / company) or an office id. Stored locally, like invoices.
 // Resolution for a property: its office profile -> HO profile -> company record -> Plot Yangu defaults.
 
-export const WHITE_LABEL_TIERS = ['pro', 'business', 'enterprise'] as const;
+export const WHITE_LABEL_TIERS = ['pro', 'business', 'enterprise', 'custom'] as const;
 export const canWhiteLabel = (user?: { tier?: string } | null): boolean =>
   !!user && (WHITE_LABEL_TIERS as readonly string[]).includes(String(user.tier));
 
@@ -31,7 +31,19 @@ export interface BrandProfile {
   footerNote?: string;
 }
 
-export type ResolvedBrand = BrandProfile & { whiteLabel: boolean };
+export type ResolvedBrand = BrandProfile & { whiteLabel: boolean; partyName?: string };
+
+/** The landlord / agency name for documents: HO brand name -> company name -> the owner's own name. Never blank for a signed-in owner. */
+export function storedPartyName(): string {
+  try {
+    const hoName = getBrandProfile('ho');
+    if (hoName?.enabled && hoName.displayName?.trim()) return hoName.displayName.trim();
+    const co = JSON.parse(localStorage.getItem('currentCompany') || 'null') as { name?: string } | null;
+    if (co?.name?.trim()) return co.name.trim();
+    const u = JSON.parse(localStorage.getItem('currentUser') || 'null') as { name?: string } | null;
+    return (u?.name || '').trim();
+  } catch { return ''; }
+}
 
 export const DEFAULT_ACCENT = '#7A3E8E';
 const key = (scope: string) => `py_brand_v1:${scope || 'ho'}`;
@@ -47,12 +59,13 @@ export function clearBrandProfile(scope: string): void { localStorage.removeItem
 export const safeHex = (h?: string): string => (/^#[0-9a-f]{6}$/i.test(h || '') ? (h as string) : DEFAULT_ACCENT);
 
 export function resolveBrand(
-  user: { tier?: string } | null | undefined,
+  user: { tier?: string; name?: string } | null | undefined,
   officeId: string | undefined,
   company?: { name?: string; address?: string; phone?: string; email?: string; website?: string } | null,
 ): ResolvedBrand {
+  const partyName = (company?.name || user?.name || '').trim() || undefined;
   const fallback: ResolvedBrand = {
-    whiteLabel: false, enabled: false, displayName: 'PLOT YANGU', accent: DEFAULT_ACCENT,
+    partyName, whiteLabel: false, enabled: false, displayName: 'PLOT YANGU', accent: DEFAULT_ACCENT,
     address: company?.address || 'Naivasha, Nakuru, Kenya', phone: company?.phone || '+254 791 286 165',
     email: company?.email || 'info@samuhia.co.ke', website: company?.website,
   };
@@ -68,8 +81,8 @@ export function resolveBrand(
       footerNote: inherit('footerNote'),
     };
   }
-  if (company?.name) {
-    return { ...fallback, whiteLabel: true, enabled: true, displayName: company.name, accent: DEFAULT_ACCENT };
+  if (partyName) {
+    return { ...fallback, whiteLabel: true, enabled: true, displayName: partyName, accent: DEFAULT_ACCENT };
   }
   return fallback;
 }

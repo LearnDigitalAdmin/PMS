@@ -10,6 +10,7 @@ import { leaseApi, type Lease, type LeaseInput, type LeaseRequest } from '../../
 import { cloneDefaults, newClause, PLACEHOLDERS, LOCKED_CLAUSE, LOCKED_CLAUSE_ID, type Clause } from '../../services/lease/defaultClauses';
 import { generateLeasePDF } from '../../services/pdf/LeasePDF';
 import { pdfToBase64, downloadEnhancedPDF } from '../../services/pdf/PDFService';
+import { storedPartyName } from '../../services/settings/BrandingSettings';
 
 const TONE: Record<string, string> = { draft: 'bg-gray-100 text-gray-700', active: 'bg-green-100 text-green-800', expiring: 'bg-amber-100 text-amber-800', expired: 'bg-red-100 text-red-800', terminated: 'bg-gray-200 text-gray-600', renewed: 'bg-blue-100 text-blue-800' };
 const daysLeft = (end: string) => Math.round((Date.parse(end) - Date.parse(today())) / 864e5);
@@ -21,7 +22,7 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
   const { data: tenants } = useAsync(() => api.tenants(), []);
   const [f, setF] = useState<LeaseInput>(() => ({
     id: initial.id, tenantId: initial.tenantId ?? '', propertyId: initial.propertyId ?? '', unitNumber: initial.unitNumber ?? '', propertyName: initial.propertyName ?? '', premises: initial.premises ?? '',
-    landlordName: initial.landlordName ?? localStorage.getItem('lease.landlordName') ?? '', landlordPhone: initial.landlordPhone ?? '', tenantIdNo: initial.tenantIdNo ?? '',
+    landlordName: initial.landlordName ?? (localStorage.getItem('lease.landlordName') || storedPartyName()), landlordPhone: initial.landlordPhone ?? '', tenantIdNo: initial.tenantIdNo ?? '',
     startDate: initial.startDate ?? today(), endDate: initial.endDate ?? addMonths(today(), 12), rent: initial.rent ?? 0, deposit: initial.deposit ?? 0, dueDay: initial.dueDay ?? 5, noticeDays: initial.noticeDays ?? 30,
     clauses: (initial.clauses?.length ? initial.clauses : cloneDefaults()).filter((c) => c.id !== LOCKED_CLAUSE_ID),
   }));
