@@ -210,11 +210,12 @@ test('server-only collections are closed; unknown collections are closed', async
   await assertFails(getDoc(doc(as('111'), 'photographers/p')));
   await assertFails(setDoc(doc(as('111'), 'someOtherAppCollection/x'), { a: 1 }));
 });
-test('screening: signed-in with sourceUserId only, no deletes', async () => {
-  await assertSucceeds(setDoc(doc(as('111'), 'screening/7'), { sourceUserId: '111', score: 1 }));
-  await assertFails(setDoc(doc(as('111'), 'screening/8'), { score: 1 }));
-  await assertFails(setDoc(doc(anon(), 'screening/9'), { sourceUserId: '1' }));
-  await assertFails(deleteDoc(doc(as('111'), 'screening/7')));
+test('screening and credit ledger collections: no client access at all', async () => {
+  for (const path of ['screening/7', 'screening_quick_view/7', 'creditProfiles/x', 'creditOrders/x', 'creditReportRegistry/PYC-AAAA-BBBB-CCCC', 'creditRefundsDue/x', 'creditRate/x']) {
+    await assertFails(getDoc(doc(as('111'), path)));
+    await assertFails(setDoc(doc(as('111'), path), { sourceUserId: '111', score: 1 }));
+    await assertFails(getDoc(doc(anon(), path)));
+  }
 });
 test('conversions: owner only', async () => {
   await assertSucceeds(setDoc(doc(as('agentB'), 'conversions/job2'), { userId: 'agentB', status: 'pending' }));

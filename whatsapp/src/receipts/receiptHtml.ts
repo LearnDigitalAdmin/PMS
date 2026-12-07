@@ -45,8 +45,8 @@ html,body{width:210mm;height:297mm;overflow:hidden;font-family:'Open Sans',Arial
 .ver{position:absolute;left:14mm;right:14mm;bottom:46mm;display:flex;gap:8mm;align-items:center;border:1px solid var(--hair);border-radius:6px;padding:5mm}
 .qr svg{width:24mm;height:24mm;display:block}.ver .c{font-size:16px;font-weight:700;letter-spacing:1.5px;font-family:'Courier New',monospace;margin:3px 0}
 .ver p{color:var(--mut);font-size:8.5px;line-height:1.5}.ver .h{font-weight:700;color:var(--ink);font-size:9px;letter-spacing:.8px}
-.ft{position:absolute;left:14mm;right:14mm;bottom:9mm;border-top:1px solid var(--hair);padding-top:6px;color:var(--mut);font-size:7px}
-.ft .a,.ft .b{display:flex;align-items:center;gap:8px}.ft .a{margin-bottom:6px}.ft .b{gap:12px}.ft img{display:block}
+.ft{position:absolute;left:14mm;right:14mm;bottom:9mm;border-top:1px solid var(--hair);padding-top:6px;color:var(--mut);font-size:7px;text-align:center}
+.ft .a,.ft .b{display:flex;align-items:center;justify-content:center;gap:8px}.ft .a{margin-bottom:6px}.ft .b{gap:12px}.ft img{display:block}
 </style></head><body><div class="pg"><div class="bar"></div>
 <div class="hd"><div>${mark}<div style="margin-top:8px">${issuer}</div></div>
 <div class="t"><h1>PAYMENT RECEIPT</h1><div class="n">${esc(r.code)}</div><span class="chip">PAYMENT RECEIVED</span></div></div>

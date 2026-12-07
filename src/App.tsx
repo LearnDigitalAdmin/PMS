@@ -30,6 +30,7 @@ import OfficeSwitcher from './components/shell/OfficeSwitcher';
 import ConflictBanner from './components/shell/ConflictBanner';
 import AccountantShell from './components/shell/AccountantShell';
 import RoleDashboard from './pages/dashboard/RoleDashboard';
+const CreditScreening = React.lazy(() => import('./pages/screening/CreditScreening'));
 const TenantsPage = React.lazy(() => import('./pages/tenants/TenantsPage'));
 const Communications = React.lazy(() => import('./pages/communications/Communications'));
 const TenantDetail = React.lazy(() => import('./pages/tenants/TenantDetail'));
@@ -715,6 +716,7 @@ const ShellRouter: React.FC = () => {
         <Route path="/profile" element={<Guard any={['billing.manage']}><Lazy><ProfileWrapper /></Lazy></Guard>} />
         <Route path="/payments" element={<Guard any={['payment.viewLog', 'payment.viewMini']}><Lazy><PaymentsHub /></Lazy></Guard>} />
         <Route path="/settings" element={<Guard any={['billing.manage', 'office.ownPaystack']}><Lazy><Settings /></Lazy></Guard>} />
+        <Route path="/screening" element={<Guard any={['screening.use']}><Lazy><CreditScreening /></Lazy></Guard>} />
         <Route path="/compliance" element={<Guard any={['compliance.use']}><Lazy><ComplianceReports /></Lazy></Guard>} />
         <Route path="/verify-receipt" element={<Lazy><VerifyReceiptPanel /></Lazy>} />
         <Route path="/desk-requests" element={<Guard any={['desk.link']}><Lazy><DeskRequests /></Lazy></Guard>} />

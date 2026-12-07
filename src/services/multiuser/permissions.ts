@@ -84,6 +84,8 @@ export const PERMISSION_TABLE: Record<string, GrantRow> = {
   // Integrations
   'desk.link': { [O]: 'all' },
   'compliance.use': { [O]: 'all', [M]: 'all', [A]: 'office', [X]: 'read' },
+  // Tenant credit screening (KES 100 per screening, every plan). The PAY callables re-check the role: owner, manager, office admin.
+  'screening.use': { [O]: 'all', [M]: 'all', [A]: 'office' },
 };
 
 export type Capability = keyof typeof PERMISSION_TABLE | (string & {});

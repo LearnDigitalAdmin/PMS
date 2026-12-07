@@ -737,26 +737,21 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // screening/{tenantNationalId} and screening_quick_view/{id}
-    // Cross-landlord tenant screening written by PMS and CYBER, read by CYBER,
-    // PMS and the tenant portal. Keyed by the tenant's national ID, so no
-    // per-user ownership exists to check. sourceUserId is a number in PMS and a
-    // string in CYBER, so it cannot be compared to the uid reliably.
-    // GAP: any signed-in user can read and overwrite any screening record.
-    // NEXT STEPS: store screening under users/{sourceUserId}/screening/{id} (owner
-    //      scoped) or write it from a callable, then drop write here.
-    // Minimal protection kept: signed-in only, no deletes.
+    // screening/{tenantNationalId}, screening_quick_view/{id}  -  RETIRED.
+    // The old client-written copy held tenant names, phones, e-mails and payment history, readable and overwritable by any signed-in
+    // user. Credit data now lives only in the server-side ledger (creditLedger, creditProfiles, creditOrders, creditReportRegistry,
+    // creditMeta, creditRate, creditRefundsDue), which has NO client access: it is read and written by Cloud Functions (Admin SDK)
+    // and reached through the credit* callables. Existing documents are kept but unreachable; delete the collections when ready.
     // -------------------------------------------------------------------------
-    match /screening/{id} {
-      allow read: if signedIn();
-      allow create, update: if signedIn() && request.resource.data.keys().hasAny(['sourceUserId']);
-      allow delete: if false;
-    }
-    match /screening_quick_view/{id} {
-      allow read: if signedIn();
-      allow create, update: if signedIn() && request.resource.data.keys().hasAny(['sourceUserId']);
-      allow delete: if false;
-    }
+    match /screening/{id} { allow read, write: if false; }
+    match /screening_quick_view/{id} { allow read, write: if false; }
+    match /creditLedger/{key=**} { allow read, write: if false; }
+    match /creditProfiles/{key} { allow read, write: if false; }
+    match /creditOrders/{key} { allow read, write: if false; }
+    match /creditReportRegistry/{key} { allow read, write: if false; }
+    match /creditMeta/{key} { allow read, write: if false; }
+    match /creditRate/{key} { allow read, write: if false; }
+    match /creditRefundsDue/{key} { allow read, write: if false; }
 
     // -------------------------------------------------------------------------
     // conversions/{jobId}  — image-to-PDF jobs. Created and read by the operator

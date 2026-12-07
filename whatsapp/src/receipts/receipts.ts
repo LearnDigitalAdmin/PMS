@@ -3,13 +3,13 @@
 //   verifyReceipt           (public GET) -> human-readable verification page for a code
 import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
-import chromium from '@sparticuz/chromium';
-import puppeteer, { type Browser } from 'puppeteer-core';
+import type { Browser } from 'puppeteer-core';   // the engines themselves load lazily (below): only a receipt render pays for them
 import QRCode from 'qrcode';
 import { BUNDLE_SECRETS, bundleSecret } from '../secretsBundle';
 import { getStorage } from 'firebase-admin/storage';
 import { codeFor, esc, maskName, normalizeCode, safeEqual, sha256, sign, type ReceiptFacts } from './receiptCore';
 import { receiptHtml, type ReceiptBrand } from './receiptHtml';
+import { parseAnyCode, reportCode, signReport, safeEqual as safeEq2, type ReportFacts } from './creditCore';
 
 const SIGNING_KEY = bundleSecret('RECEIPT_SIGNING_KEY'); // add this key to the app-secrets-bundle JSON
 const VERIFY_URL = process.env.RECEIPT_VERIFY_URL || 'https://plot-check.samuhia.co.ke';
@@ -41,7 +41,11 @@ function cleanBrand(raw: any, whiteLabel: boolean): ReceiptBrand {
 let browserP: Promise<Browser> | null = null;
 async function getBrowser(): Promise<Browser> {
   if (browserP) { const b = await browserP.catch(() => null); if (b?.connected) return b; browserP = null; }
-  browserP = (async () => puppeteer.launch({ args: chromium.args, executablePath: await chromium.executablePath(), headless: true }))();
+  browserP = (async () => {
+    // Loaded here, not at the top: every function in this codebase shares one index, so a top-level import made every cold start parse Chromium.
+    const [{ default: puppeteer }, { default: chromium }] = await Promise.all([import('puppeteer-core'), import('@sparticuz/chromium')]);
+    return puppeteer.launch({ args: chromium.args, executablePath: await chromium.executablePath(), headless: true });
+  })();
   return browserP;
 }
 
@@ -77,6 +81,11 @@ export async function issueReceipt(uid: string, d: any): Promise<{ code: string;
   const snap = await ref.get();
   if (snap.exists && snap.data()?.revoked) throw new HttpsError('failed-precondition', 'This receipt has been revoked');
   const issuedAt: Date = snap.exists ? snap.data()!.issuedAt.toDate() : new Date();
+
+  // Same facts, same code: this receipt was already issued (a retried trigger, a re-tap, a resend). Hand back the stored PDF instead of re-rendering it.
+  if (snap.exists && typeof snap.data()?.pdfPath === 'string') {
+    try { const [stored] = await getStorage().bucket().file(snap.data()!.pdfPath).download(); return { code, filename: `Receipt_${code}.pdf`, pdf: stored }; } catch { /* file missing: fall through and render it again */ }
+  }
 
   const qrSvg = await QRCode.toString(`${VERIFY_URL}?c=${code}`, { type: 'svg', margin: 0, errorCorrectionLevel: 'M', color: { dark: '#17191f', light: '#ffffff' } });
   const html = receiptHtml({
@@ -120,11 +129,18 @@ export const verifyReceipt = onRequest({
   const json = req.query.format === 'json';   // for the in-app verify screens (Plot Yangu, Desk); same checks, machine-readable
   if (json) res.set('Access-Control-Allow-Origin', '*');
   const rawCode = str(req.query.c || req.path.replace(/^\//, ''), 40);
+  const any = parseAnyCode(rawCode);
   const code = normalizeCode(rawCode) || '';
-  if (json && !rawCode) { res.status(400).json({ ok: false, message: 'Enter the receipt code.' }); return; }
-  if (!rawCode) { res.type('html').send(page('Verify receipt', `<h1 style="color:#17191f">Verify a receipt</h1><p>Enter the code printed on the receipt.</p><form method="get"><input name="c" placeholder="PYR-XXXX-XXXX-XXXX" autocomplete="off"><button>Verify</button></form>`, true)); return; }
+  if (json && !rawCode) { res.status(400).json({ ok: false, message: 'Enter the code printed on the receipt or report.' }); return; }
+  if (!rawCode) { res.type('html').send(page('Verify receipt or report', `<h1 style="color:#17191f">Verify a receipt or credit report</h1><p>Enter the code printed on the document (PYR-, PYC- or PYS- followed by 12 letters and numbers).</p><form method="get"><input name="c" placeholder="PYR-XXXX-XXXX-XXXX" autocomplete="off"><button>Verify</button></form>`, true)); return; }
   const fail = (m: string) => json ? res.status(404).json({ ok: false, message: m }) : res.status(404).type('html').send(page('Not verified', `<h1>Not verified</h1><p>${esc(m)}</p>`, false));
-  if (!code) { fail('That code is not valid. It has 12 letters and numbers (e.g. PYR-4QZJ-8JMY-FHNJ); the letters O, I, L and the digits 0, 1 are never used. Check it and try again.'); return; }
+  if (!any) { fail('That code is not valid. It has 12 letters and numbers (e.g. PYR-4QZJ-8JMY-FHNJ); the letters O, I, L and the digits 0, 1 are never used. Check it and try again.'); return; }
+  // Credit reports (PYC-/PYS-). A bare 12-character code is looked up as a receipt first, then as a credit report.
+  if (any.kind === 'PYC' || any.kind === 'PYS' || (any.kind === 'bare' && !(await getFirestore().collection('receiptRegistry').doc(code).get()).exists)) {
+    const candidates = any.kind === 'bare' ? [`PYC-${any.code}`, `PYS-${any.code}`] : [any.code];
+    await verifyCredit(req, res, json, candidates, fail);
+    return;
+  }
   const snap = await getFirestore().collection('receiptRegistry').doc(code).get();
   if (!snap.exists) { fail('No receipt with this code was issued. Treat the document as unverified.'); return; }
   const r = snap.data()!, f = r.facts as ReceiptFacts;
@@ -140,7 +156,7 @@ export const verifyReceipt = onRequest({
     return;
   }
   if (json) {
-    res.json({ ok: true, code, amount: Number(f.amount), currency: f.currency, paidAt: f.paidAt, payer: maskName(f.payerName), property: f.propertyName,
+    res.json({ ok: true, kind: 'receipt', code, amount: Number(f.amount), currency: f.currency, paidAt: f.paidAt, payer: maskName(f.payerName), property: f.propertyName,
       invoice: f.invoiceNumber, method: f.method || '', issuedBy: String(r.issuerName || ''), issuedAt: r.issuedAt.toDate().toISOString(),
       downloadUrl: canDownload ? `${VERIFY_URL}?c=${code}&dl=1` : null });
     return;
@@ -153,3 +169,37 @@ ${row('Issued on', fmtDate(r.issuedAt.toDate().toISOString()))}${canDownload ? `
 });
 
 
+
+const fmtDay = (ms: number): string => new Date(ms).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Nairobi' });
+
+/** Public check of a signed credit report (PYC- tenant report, PYS- landlord screening). Same HMAC rules as receipts. */
+async function verifyCredit(req: any, res: any, json: boolean, codes: string[], fail: (m: string) => unknown): Promise<void> {
+  const key = SIGNING_KEY.value(), db = getFirestore();
+  let code = '', r: FirebaseFirestore.DocumentData | undefined;
+  for (const c of codes) { const s = await db.collection('creditReportRegistry').doc(c).get(); if (s.exists) { code = c; r = s.data(); break; } }
+  if (!r) { fail('No report with this code was issued. Treat the document as unverified.'); return; }
+  const f = r.facts as ReportFacts;
+  if (!safeEq2(signReport(key, f), String(r.signature)) || reportCode(key, f) !== code) { fail('This record failed its integrity check.'); return; }
+  if (r.revoked) { fail('This report was revoked by the issuer.'); return; }
+  const now = Date.now(), validUntil = Number(r.validUntil) || Date.parse(f.validUntil), expired = now > validUntil;
+  const canDownload = f.type === 'tenant' && typeof r.pdfPath === 'string' && r.pdfPath.startsWith('creditReports/');
+  if (req.query.dl === '1' && canDownload) {
+    try {
+      const [buf] = await getStorage().bucket().file(r.pdfPath).download();
+      res.set('Content-Type', 'application/pdf').set('Content-Disposition', `attachment; filename="CreditReport_${code}.pdf"`).send(buf);
+    } catch { fail('The report file is not available right now. Please try again later.'); }
+    return;
+  }
+  const typeLabel = f.type === 'tenant' ? 'Tenant credit report' : 'Tenant screening summary';
+  if (json) {
+    const scored = f.type === 'tenant';   // a landlord's screening summary carries no score, grade or risk
+    res.json({ ok: true, kind: 'credit', type: f.type, typeLabel, code, score: scored ? f.score : null, grade: scored ? f.grade : null, risk: scored ? f.risk : null, health: f.health, months: f.months, asOf: f.asOf, issuedAt: f.issuedAt,
+      validUntil: f.validUntil, status: expired ? 'expired' : 'current', subject: f.nameMasked, idLast: f.idLast, model: f.model, basis: f.basis, issuedBy: String(r.issuerName || ''),
+      downloadUrl: canDownload ? `${VERIFY_URL}?c=${code}&dl=1` : null });
+    return;
+  }
+  const row = (k: string, v: string) => `<div class="r"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
+  const head = expired ? `<h1 style="color:#b45309">&#10003; Genuine, but expired</h1><p>This report is authentic but was valid only until ${esc(fmtDay(validUntil))}. Ask for a current one: a tenant's record changes every month.</p>`
+    : `<h1>&#10003; Genuine ${f.type === 'tenant' ? 'credit report' : 'screening summary'}</h1><p>Compare every line below with the report. If any differs, it has been altered.</p>`;
+  res.type('html').send(page('Credit report verified', `${head}${row('Type', typeLabel)}${row('Code', code)}${f.type === 'tenant' ? row('Credit score', `${f.score} / 850 (${f.grade})`) + row('Risk', f.risk) : ''}${row('Data health', `${f.health} / 100`)}${row('Months of history', String(f.months))}${row('Tenant', `${f.nameMasked}, ID ending ${f.idLast}`)}${row('Data as at', fmtDay(Date.parse(f.asOf)))}${row('Issued on', fmtDay(Date.parse(f.issuedAt)))}${row('Valid until', fmtDay(validUntil))}${row('Scoring model', f.model)}${f.basis === 'platform' ? '' : row('Basis', 'Includes unverified, manually entered history')}${canDownload ? `<a class="b" href="?c=${code}&dl=1">Download report (PDF)</a>` : ''}`, !expired));
+}

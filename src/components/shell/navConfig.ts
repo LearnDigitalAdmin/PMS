@@ -1,5 +1,5 @@
 // Navigation is built from capabilities, never from role names (contract section 15). One table, per-item `show` predicate.
-import { Home, Building, FileText, User as UserIcon, Banknote, Settings as SettingsIcon, FileCheck2, LifeBuoy, Users, Building2, ShieldAlert, BarChart3, Calculator, UserCog, DoorOpen, Contact, MessageSquare } from 'lucide-react';
+import { Home, Building, FileText, User as UserIcon, Banknote, Settings as SettingsIcon, FileCheck2, ShieldCheck, LifeBuoy, Users, Building2, ShieldAlert, BarChart3, Calculator, UserCog, DoorOpen, Contact, MessageSquare } from 'lucide-react';
 import type { ElementType } from 'react';
 import { usePermissions, useSession } from '../../pages/shared/ports';
 
@@ -26,6 +26,7 @@ const DEFS: Def[] = [
   { path: '/reports', icon: BarChart3, label: 'Reports', color: 'blue', show: (c) => c.agency && c.can('data.export') },
   { path: '/profile', icon: UserIcon, label: 'Profile', color: 'green', show: (c) => c.can('billing.manage') },
   { path: '/settings', icon: SettingsIcon, label: 'Settings', color: 'indigo', show: (c) => c.can('billing.manage') || c.can('office.ownPaystack') },
+  { path: '/screening', icon: ShieldCheck, label: 'Tenant screening', color: 'purple', sidebarOnly: true, show: (c) => c.can('screening.use') },
   { path: '/compliance', icon: FileCheck2, label: 'Compliance', color: 'green', sidebarOnly: true, show: (c) => c.can('compliance.use') },
   { path: '/verify-receipt', icon: FileCheck2, label: 'Verify receipt', color: 'green', sidebarOnly: true, show: () => true },
   { path: '/desk-requests', icon: LifeBuoy, label: 'Support desk', color: 'green', sidebarOnly: true, show: (c) => c.can('desk.link') },

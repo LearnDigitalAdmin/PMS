@@ -4,6 +4,9 @@ import { leaseNext, currentSession, officeCodeOf } from '../multiuser/runtime';
 import { stampFor, paymentIdentity, officeInvoiceNumber, movesInvoice, APPLIED_SQL } from '../multiuser/stamp';
 
 /** Thrown when the plan's tenant cap is reached; the UI shows its message as is. */
+/** Called after any invoice's payment state changes, so the local tenant screening can refresh at once (registered by TenantScreeningService). */
+let invoicePaymentHook: ((tenantId: number) => void) | null = null;
+export const setInvoicePaymentHook = (fn: ((tenantId: number) => void) | null): void => { invoicePaymentHook = fn; };
 export class TenantLimitError extends Error { constructor(message: string) { super(message); this.name = 'TenantLimitError'; } }
 import { invoiceKey as muInvoiceKey } from '../../types/multiuser';
 import { invoiceKeyHash } from '../multiuser/fingerprint';
@@ -1303,6 +1306,19 @@ private async applyInvoiceTotals(invoiceId: number, collected: number, paidDate?
      WHERE id = ?`,
     [paid, arrears, full ? 1 : 0, full ? 1 : 0, paidDate ?? null, invoiceId]
   );
+  try { invoicePaymentHook?.(Number(invoice.tenantId)); } catch { /* screening must never break a payment */ }
+}
+
+/** Applied payments (date + amount) for a set of invoices: the dated events the screening judges timing by. */
+async getAppliedPaymentsForInvoices(invoiceIds: number[]): Promise<Array<{ invoiceId: number; amount: number; paymentDate: string }>> {
+  if (!this.db || invoiceIds.length === 0) return [];
+  const out: Array<{ invoiceId: number; amount: number; paymentDate: string }> = [];
+  for (let i = 0; i < invoiceIds.length; i += 400) {
+    const chunk = invoiceIds.slice(i, i + 400);
+    const r = await this.db.query(`SELECT invoice_id, amount, payment_date FROM payments WHERE invoice_id IN (${chunk.map(() => '?').join(',')}) AND ${APPLIED_SQL}`, chunk);
+    for (const row of (r.values ?? []) as any[]) out.push({ invoiceId: Number(row.invoice_id), amount: Number(row.amount) || 0, paymentDate: String(row.payment_date) });
+  }
+  return out;
 }
 
 // 15. FIX: Enhanced offline data export (for user data portability)
