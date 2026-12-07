@@ -18,30 +18,30 @@ export interface PDFGenerationOptions {
 }
 export interface CompanyInfo { name: string; address?: string; phone?: string; email?: string; logoUrl?: string; website?: string; }
 
-const W = 595, H = 842, M = 40, CW = W - 2 * M;
-const INK = rgb(0.09, 0.1, 0.12), MUTED = rgb(0.45, 0.47, 0.5), HAIR = rgb(0.88, 0.89, 0.91);
+export const W = 595, H = 842, M = 40, CW = W - 2 * M;
+export const INK = rgb(0.09, 0.1, 0.12), MUTED = rgb(0.45, 0.47, 0.5), HAIR = rgb(0.88, 0.89, 0.91);
 export const COLORS = { PRIMARY: rgb(0.48, 0.24, 0.56), DARK: INK, MEDIUM_GRAY: MUTED, BORDER: HAIR, WHITE: rgb(1, 1, 1) };
 
-function clean(t?: string): string {
+export function clean(t?: string): string {
   return (t || '')
     .replace(/[\u{1F000}-\u{1FFFF}\u{2190}-\u{27BF}\u{E000}-\u{F8FF}]/gu, '').replace(/[\uFE00-\uFE0E]/g, '')
     .replace(/[•◦‣⁃]/g, '*').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/[–—]/g, '-').replace(/…/g, '...')
     .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '').replace(/[ \t]+/g, ' ').trim();
 }
-const hex = (h: string) => { const v = safeHex(h); return rgb(parseInt(v.slice(1, 3), 16) / 255, parseInt(v.slice(3, 5), 16) / 255, parseInt(v.slice(5, 7), 16) / 255); };
-const tint = (c: ReturnType<typeof rgb>, k = 0.9) => rgb(c.red + (1 - c.red) * k, c.green + (1 - c.green) * k, c.blue + (1 - c.blue) * k);
-const b64 = (s: string) => Uint8Array.from(atob(s.replace(/^data:[^,]+,/, '')), (c) => c.charCodeAt(0));
+export const hex = (h: string) => { const v = safeHex(h); return rgb(parseInt(v.slice(1, 3), 16) / 255, parseInt(v.slice(3, 5), 16) / 255, parseInt(v.slice(5, 7), 16) / 255); };
+export const tint = (c: ReturnType<typeof rgb>, k = 0.9) => rgb(c.red + (1 - c.red) * k, c.green + (1 - c.green) * k, c.blue + (1 - c.blue) * k);
+export const b64 = (s: string) => Uint8Array.from(atob(s.replace(/^data:[^,]+,/, '')), (c) => c.charCodeAt(0));
 
 // The standard PDF fonts throw on newlines and non-Latin-1 characters, so every drawn string goes through this.
-const oneLine = (t: string) => clean(String(t).replace(/\s+/g, ' '));
+export const oneLine = (t: string) => clean(String(t).replace(/\s+/g, ' '));
 
-function fit(f: PDFFont, t: string, size: number, maxW: number): string {
+export function fit(f: PDFFont, t: string, size: number, maxW: number): string {
   t = oneLine(t);
   if (f.widthOfTextAtSize(t, size) <= maxW) return t;
   while (t.length > 1 && f.widthOfTextAtSize(t + '...', size) > maxW) t = t.slice(0, -1);
   return t + '...';
 }
-function wrap(f: PDFFont, text: string, size: number, maxW: number, maxLines: number): string[] {
+export function wrap(f: PDFFont, text: string, size: number, maxW: number, maxLines: number): string[] {
   const out: string[] = [];
   for (const para of text.split('\n')) {
     let line = '';
@@ -55,7 +55,7 @@ function wrap(f: PDFFont, text: string, size: number, maxW: number, maxLines: nu
   return out;
 }
 
-class Ctx {
+export class Ctx {
   page: PDFPage; f: PDFFont; b: PDFFont;
   constructor(page: PDFPage, f: PDFFont, b: PDFFont) { this.page = page; this.f = f; this.b = b; }
   t(s: string, x: number, y: number, size = 9, bold = false, color = INK) { s = oneLine(s); this.page.drawText(s, { x, y, size, font: bold ? this.b : this.f, color }); }
@@ -64,22 +64,26 @@ class Ctx {
   rect(x: number, y: number, w: number, h: number, color: ReturnType<typeof rgb>) { this.page.drawRectangle({ x, y, width: w, height: h, color }); }
 }
 
-async function logoImg(doc: PDFDocument, k: BrandLogoKey, h: number) {
+export async function logoImg(doc: PDFDocument, k: BrandLogoKey, h: number) {
   const L = BRAND_LOGOS[k]; const img = await doc.embedPng(b64(L.png)); return { img, w: (h * L.w) / L.h, h };
 }
 
-// Ecosystem footer: Plot Yangu + Samuhia (always), then "Also by Samuhia". Same on invoices and receipts.
-async function drawFooter(doc: PDFDocument, c: Ctx) {
-  c.line(M, 92, W - M);
-  let x = M;
-  c.t('Powered by', x, 72, 6.5, false, MUTED); x += 36;
-  const py = await logoImg(doc, 'plotYangu', 16); c.page.drawImage(py.img, { x, y: 66, width: py.w, height: py.h }); x += py.w + 10;
-  c.t('a Samuhia product', x, 72, 6.5, false, MUTED); x += 60;
-  const sm = await logoImg(doc, 'samuhia', 16); c.page.drawImage(sm.img, { x, y: 66, width: sm.w, height: sm.h });
-  x = M; c.t('Also by Samuhia', x, 46, 6.5, false, MUTED); x += 62;
-  for (const k of ['myChama', 'myRegister', 'desk', 'pay'] as BrandLogoKey[]) {
-    const l = await logoImg(doc, k, 13); c.page.drawImage(l.img, { x, y: 40, width: l.w, height: l.h }); x += l.w + 14;
+// Ecosystem footer, centred: Plot Yangu + Samuhia (always), then "Also by Samuhia". Shared by invoices, receipts and leases.
+type FooterItem = { t: string } | { img: Awaited<ReturnType<typeof logoImg>> };
+function centredRow(c: Ctx, items: FooterItem[], imgY: number, gap: number) {
+  const wOf = (i: FooterItem) => ('t' in i ? c.f.widthOfTextAtSize(oneLine(i.t), 6.5) : i.img.w);
+  let x = (W - (items.reduce((n, i) => n + wOf(i), 0) + gap * (items.length - 1))) / 2;
+  for (const i of items) {
+    if ('t' in i) c.t(i.t, x, imgY + 6, 6.5, false, MUTED); else c.page.drawImage(i.img.img, { x, y: imgY, width: i.img.w, height: i.img.h });
+    x += wOf(i) + gap;
   }
+}
+export async function drawFooter(doc: PDFDocument, c: Ctx) {
+  c.line(M, 92, W - M);
+  centredRow(c, [{ t: 'Powered by' }, { img: await logoImg(doc, 'plotYangu', 16) }, { t: 'a Samuhia product' }, { img: await logoImg(doc, 'samuhia', 16) }], 66, 8);
+  const also: FooterItem[] = [{ t: 'Also by Samuhia' }];
+  for (const k of ['myChama', 'myRegister', 'desk', 'pay'] as BrandLogoKey[]) also.push({ img: await logoImg(doc, k, 13) });
+  centredRow(c, also, 40, 12);
 }
 
 async function renderInvoice(inv: InvoiceWithDetails, prop: Property, brand: ResolvedBrand, instr: string): Promise<Uint8Array> {

@@ -1,5 +1,5 @@
 // Navigation is built from capabilities, never from role names (contract section 15). One table, per-item `show` predicate.
-import { Home, Building, FileText, User as UserIcon, Banknote, Settings as SettingsIcon, FileCheck2, ShieldCheck, LifeBuoy, Users, Building2, ShieldAlert, BarChart3, Calculator, UserCog, DoorOpen, Contact, MessageSquare } from 'lucide-react';
+import { Home, Building, FileText, User as UserIcon, Banknote, Settings as SettingsIcon, FileCheck2, ShieldCheck, LifeBuoy, Users, Building2, ShieldAlert, BarChart3, Calculator, UserCog, DoorOpen, Contact, MessageSquare, FileSignature } from 'lucide-react';
 import type { ElementType } from 'react';
 import { usePermissions, useSession } from '../../pages/shared/ports';
 
@@ -15,6 +15,7 @@ const DEFS: Def[] = [
   { path: '/offices', icon: Building2, label: 'Offices', color: 'indigo', show: (c) => c.agency && c.can('office.manage') },
   { path: '/properties', icon: Building, label: 'Properties', color: 'indigo', show: (c) => c.can('property.view') },
   { path: '/tenants', icon: Contact, label: 'Tenants', color: 'green', show: (c) => c.can('tenant.view') },
+  { path: '/leases', icon: FileSignature, label: 'Leases', color: 'purple', show: (c) => c.can('tenant.edit') },
   { path: '/communications', icon: MessageSquare, label: 'Communications', color: 'blue', show: (c) => c.can('comms.send') },
   { path: '/invoices', icon: FileText, label: 'Invoices', color: 'purple', show: (c) => c.can('invoice.editUnpaid') },
   { path: '/payments', icon: Banknote, label: (c) => (c.can('tenant.edit') ? 'Payments' : 'Pending'), color: 'black', show: (c) => c.can('payment.viewLog') || c.can('payment.viewMini') },

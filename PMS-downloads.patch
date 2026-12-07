@@ -1,0 +1,40 @@
+diff --git a/whatsapp/src/index.ts b/whatsapp/src/index.ts
+index d684b37..d17956d 100644
+--- a/whatsapp/src/index.ts
++++ b/whatsapp/src/index.ts
+@@ -8,6 +8,7 @@ import { initializeApp, getApps } from 'firebase-admin/app';
+ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+ import * as admin from 'firebase-admin';
+ import axios from 'axios';
++import { Readable } from "stream";
+ import crypto from 'crypto';
+ import { checkSafaricomPhone, toMsisdn } from './phone/safaricom';
+ import { renewedExpiry } from './subscriptionExpiry';
+@@ -3043,7 +3044,26 @@ export const invoiceLink = onRequest({
+             await ref.update({ clicks: FieldValue.increment(1), lastClickAt: FieldValue.serverTimestamp() })
+                 .catch(() => undefined);
+         }
+-        res.redirect(302, target);
++        // Invoices already download correctly through the plain redirect: leave them exactly as they were.
++        if (!String(target).includes("/o/receipts%2F")) { res.redirect(302, String(target)); return; }
++        // Receipts: stream the file from here instead of redirecting: the short URL stays in the address bar, and we control
++        // Content-Disposition (Storage download URLs are always inline, so browsers showed a preview with no download).
++        // Default = download; ?view=1 = open in the browser's PDF viewer.
++        const upstream = await fetch(String(target));
++        if (!upstream.ok || !upstream.body) {
++            res.status(404).type("text/plain").send("Document not available. Please try again later.");
++            return;
++        }
++        const base = decodeURIComponent(new URL(String(target)).pathname.split("/").pop() || "").split("/").pop() || "";
++        const fname = (/\.pdf$/i.test(base) ? base : `${data.kind === "receipt" ? "Receipt" : "Invoice"}_${code}.pdf`).replace(/[^A-Za-z0-9._-]/g, "_");
++        res.set({
++            "Content-Type": "application/pdf",
++            "Content-Disposition": `${req.query.view === "1" ? "inline" : "attachment"}; filename="${fname}"`,
++        });
++        const len = upstream.headers.get("content-length");
++        if (len) res.set("Content-Length", len);
++        if (req.method === "HEAD") { res.status(200).end(); return; }
++        Readable.fromWeb(upstream.body as any).on("error", () => { if (!res.headersSent) res.status(500).end(); else res.end(); }).pipe(res);
+     } catch (error) {
+         console.error("invoiceLink error:", error);
+         res.status(500).type("text/plain").send("Something went wrong. Please try again.");
