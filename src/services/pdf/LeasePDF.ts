@@ -3,7 +3,7 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { BRAND_LOGOS } from './brandAssets';
 import { Ctx, INK, MUTED, HAIR, W, H, M, CW, b64, clean, drawFooter, fit, wrap } from './PDFService';
-import { fillPlaceholders } from '../lease/defaultClauses';
+import { fillPlaceholders, withLockedClauses } from '../lease/defaultClauses';
 import type { LeaseInput } from '../lease/leaseApi';
 
 const BOTTOM = 112;   // content stops above the footer rule (y = 92)
@@ -64,7 +64,7 @@ export async function generateLeasePDF(l: LeaseInput & { tenantName: string; ten
 
   // Clauses (only the enabled ones, numbered after removals)
   let n = 0;
-  for (const cl of l.clauses.filter((x) => x.enabled && (x.title.trim() || x.text.trim()))) {
+  for (const cl of withLockedClauses(l.clauses).filter((x) => x.enabled && (x.title.trim() || x.text.trim()))) {
     n++; const body = wrap(f, clean(fillPlaceholders(cl.text, vars)), 9.5, CW, 400);
     need(13 + 13 * Math.min(body.length, 3));
     c!.t(fit(b, `${n}. ${cl.title}`, 10, CW), M, y, 10, true, INK); y -= 14;

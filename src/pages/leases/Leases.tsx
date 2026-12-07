@@ -7,7 +7,7 @@ import { api, useAsync, KES, today } from '../shared/data';
 import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
 import { ErrorState, SkeletonList } from '../../components/ui/states';
 import { leaseApi, type Lease, type LeaseInput, type LeaseRequest } from '../../services/lease/leaseApi';
-import { cloneDefaults, newClause, PLACEHOLDERS, type Clause } from '../../services/lease/defaultClauses';
+import { cloneDefaults, newClause, PLACEHOLDERS, LOCKED_CLAUSE, LOCKED_CLAUSE_ID, type Clause } from '../../services/lease/defaultClauses';
 import { generateLeasePDF } from '../../services/pdf/LeasePDF';
 import { pdfToBase64, downloadEnhancedPDF } from '../../services/pdf/PDFService';
 
@@ -23,7 +23,7 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
     id: initial.id, tenantId: initial.tenantId ?? '', propertyId: initial.propertyId ?? '', unitNumber: initial.unitNumber ?? '', propertyName: initial.propertyName ?? '', premises: initial.premises ?? '',
     landlordName: initial.landlordName ?? localStorage.getItem('lease.landlordName') ?? '', landlordPhone: initial.landlordPhone ?? '', tenantIdNo: initial.tenantIdNo ?? '',
     startDate: initial.startDate ?? today(), endDate: initial.endDate ?? addMonths(today(), 12), rent: initial.rent ?? 0, deposit: initial.deposit ?? 0, dueDay: initial.dueDay ?? 5, noticeDays: initial.noticeDays ?? 30,
-    clauses: initial.clauses?.length ? initial.clauses : cloneDefaults(),
+    clauses: (initial.clauses?.length ? initial.clauses : cloneDefaults()).filter((c) => c.id !== LOCKED_CLAUSE_ID),
   }));
   const [busy, setBusy] = useState(''); const [err, setErr] = useState(''); const [done, setDone] = useState<{ link: string; sms: boolean } | null>(null);
   const set = <K extends keyof LeaseInput>(k: K, v: LeaseInput[K]) => setF((x) => ({ ...x, [k]: v }));
@@ -69,7 +69,11 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
                 <input className={inp + ' font-semibold'} value={c.title} placeholder="Clause title" onChange={(e) => setClause(i, { title: e.target.value })} />
                 <button className="text-xs text-red-600" onClick={() => set('clauses', f.clauses.filter((_, j) => j !== i))}>Remove</button></div>
               <textarea className={inp + ' mt-1'} rows={3} value={c.text} onChange={(e) => setClause(i, { text: e.target.value })} />
-            </div>))}</div>
+            </div>))}
+            <div className="border rounded p-2 bg-gray-50" title="Required in every lease">
+              <div className="flex items-center gap-2"><input type="checkbox" checked disabled /><span className="font-semibold text-sm flex-1">{LOCKED_CLAUSE.title}</span><span className="text-xs text-gray-500">Required, cannot be edited</span></div>
+              <p className="text-sm text-gray-700 mt-1">{LOCKED_CLAUSE.text}</p>
+            </div></div>
         </div>
         {err && <p className="text-sm text-red-600">{err}</p>}
         <div className="flex flex-wrap gap-2">

@@ -19,6 +19,15 @@ export const DEFAULT_CLAUSES: Clause[] = [
   { id: 'law', title: 'Governing law', enabled: true, text: 'This agreement is governed by the laws of Kenya. Disputes shall first be discussed in good faith and, if unresolved, be referred to the competent tribunal or court.' },
 ];
 
+/** Always part of every lease: cannot be edited, disabled or removed (the editor shows it read-only and the PDF adds it itself, so a saved lease cannot drop it). */
+export const LOCKED_CLAUSE_ID = 'data-use';
+export const LOCKED_CLAUSE: Clause = {
+  id: LOCKED_CLAUSE_ID, title: 'Use of data', enabled: true,
+  text: 'The Tenant and the Landlord agree that Plot Yangu and Samuhia may use the information in and around this tenancy (including tenancy, rent payment and account records) to run, secure and improve their services, to prevent fraud and abuse, to build and maintain rent payment histories and credit reports for the Tenant, and to produce anonymised or aggregated statistics. Personal data is handled in line with the Data Protection Act, 2019 of Kenya and is not sold to third parties. The Tenant may ask to see or correct their data through the Landlord or Samuhia.',
+};
+/** The clauses a lease really has: the editable ones (any stray copy of the locked clause removed) followed by the locked clause. */
+export const withLockedClauses = (clauses: Clause[]): Clause[] => [...clauses.filter((c) => c.id !== LOCKED_CLAUSE_ID), { ...LOCKED_CLAUSE }];
+
 export const cloneDefaults = (): Clause[] => DEFAULT_CLAUSES.map((c) => ({ ...c }));
 export const newClause = (): Clause => ({ id: `x${Date.now().toString(36)}${Math.floor(Math.random() * 1e3)}`, title: '', text: '', enabled: true, custom: true });
 

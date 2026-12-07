@@ -5,6 +5,7 @@ import { TenantLimitError } from '../../services/database/Database';
 import type { TenantInput, TenantWithInvoices, Unit } from '../../services/database/Database';
 import { unitSizeLabel, unitConditionLabel } from '../../services/database/Units';
 import { checkSafaricomPhone } from '../../utils/safaricom';
+import { autoCreateLease } from '../../services/lease/autoLease';
 
 interface AddTenantProps {
   propertyId: number;
@@ -203,11 +204,13 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
       } else {
         // Create new tenant
         try {
-          await database.createTenant(tenantData);
+          const created = await database.createTenant(tenantData);
+          void autoCreateLease({ id: created.id, propertyId, name: tenantData.name, phone: tenantData.phone, nationalId: tenantData.id, unitNumber: tenantData.unitNumber, rentAmount: tenantData.rentAmount, depositAmount: tenantData.depositAmount, leaseStart: tenantData.leaseStart, leaseEnd: tenantData.leaseEnd });
         } catch (e) {
           // The ID is already on a row here: offer to add it as another unit of the same tenant instead of failing.
           if (e instanceof Error && /already exists/.test(e.message) && window.confirm('This ID number already has a unit in your records. Add this as another unit for the same tenant?')) {
-            await database.createTenant({ ...tenantData, additionalUnit: true });
+            const created = await database.createTenant({ ...tenantData, additionalUnit: true });
+            void autoCreateLease({ id: created.id, propertyId, name: tenantData.name, phone: tenantData.phone, nationalId: tenantData.id, unitNumber: tenantData.unitNumber, rentAmount: tenantData.rentAmount, depositAmount: tenantData.depositAmount, leaseStart: tenantData.leaseStart, leaseEnd: tenantData.leaseEnd });
           } else {
             throw e;
           }

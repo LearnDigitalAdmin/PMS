@@ -1,0 +1,145 @@
+diff --git a/src/pages/leases/Leases.tsx b/src/pages/leases/Leases.tsx
+index fb47531..e824559 100644
+--- a/src/pages/leases/Leases.tsx
++++ b/src/pages/leases/Leases.tsx
+@@ -7,7 +7,7 @@ import { api, useAsync, KES, today } from '../shared/data';
+ import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
+ import { ErrorState, SkeletonList } from '../../components/ui/states';
+ import { leaseApi, type Lease, type LeaseInput, type LeaseRequest } from '../../services/lease/leaseApi';
+-import { cloneDefaults, newClause, PLACEHOLDERS, type Clause } from '../../services/lease/defaultClauses';
++import { cloneDefaults, newClause, PLACEHOLDERS, LOCKED_CLAUSE, LOCKED_CLAUSE_ID, type Clause } from '../../services/lease/defaultClauses';
+ import { generateLeasePDF } from '../../services/pdf/LeasePDF';
+ import { pdfToBase64, downloadEnhancedPDF } from '../../services/pdf/PDFService';
+ 
+@@ -23,7 +23,7 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
+     id: initial.id, tenantId: initial.tenantId ?? '', propertyId: initial.propertyId ?? '', unitNumber: initial.unitNumber ?? '', propertyName: initial.propertyName ?? '', premises: initial.premises ?? '',
+     landlordName: initial.landlordName ?? localStorage.getItem('lease.landlordName') ?? '', landlordPhone: initial.landlordPhone ?? '', tenantIdNo: initial.tenantIdNo ?? '',
+     startDate: initial.startDate ?? today(), endDate: initial.endDate ?? addMonths(today(), 12), rent: initial.rent ?? 0, deposit: initial.deposit ?? 0, dueDay: initial.dueDay ?? 5, noticeDays: initial.noticeDays ?? 30,
+-    clauses: initial.clauses?.length ? initial.clauses : cloneDefaults(),
++    clauses: (initial.clauses?.length ? initial.clauses : cloneDefaults()).filter((c) => c.id !== LOCKED_CLAUSE_ID),
+   }));
+   const [busy, setBusy] = useState(''); const [err, setErr] = useState(''); const [done, setDone] = useState<{ link: string; sms: boolean } | null>(null);
+   const set = <K extends keyof LeaseInput>(k: K, v: LeaseInput[K]) => setF((x) => ({ ...x, [k]: v }));
+@@ -69,7 +69,11 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
+                 <input className={inp + ' font-semibold'} value={c.title} placeholder="Clause title" onChange={(e) => setClause(i, { title: e.target.value })} />
+                 <button className="text-xs text-red-600" onClick={() => set('clauses', f.clauses.filter((_, j) => j !== i))}>Remove</button></div>
+               <textarea className={inp + ' mt-1'} rows={3} value={c.text} onChange={(e) => setClause(i, { text: e.target.value })} />
+-            </div>))}</div>
++            </div>))}
++            <div className="border rounded p-2 bg-gray-50" title="Required in every lease">
++              <div className="flex items-center gap-2"><input type="checkbox" checked disabled /><span className="font-semibold text-sm flex-1">{LOCKED_CLAUSE.title}</span><span className="text-xs text-gray-500">Required, cannot be edited</span></div>
++              <p className="text-sm text-gray-700 mt-1">{LOCKED_CLAUSE.text}</p>
++            </div></div>
+         </div>
+         {err && <p className="text-sm text-red-600">{err}</p>}
+         <div className="flex flex-wrap gap-2">
+diff --git a/src/pages/tenants/AddTenant.tsx b/src/pages/tenants/AddTenant.tsx
+index 94484cc..51492f4 100644
+--- a/src/pages/tenants/AddTenant.tsx
++++ b/src/pages/tenants/AddTenant.tsx
+@@ -5,6 +5,7 @@ import { TenantLimitError } from '../../services/database/Database';
+ import type { TenantInput, TenantWithInvoices, Unit } from '../../services/database/Database';
+ import { unitSizeLabel, unitConditionLabel } from '../../services/database/Units';
+ import { checkSafaricomPhone } from '../../utils/safaricom';
++import { autoCreateLease } from '../../services/lease/autoLease';
+ 
+ interface AddTenantProps {
+   propertyId: number;
+@@ -203,11 +204,13 @@ const AddTenant: React.FC<AddTenantProps> = ({ propertyId, tenant, onClose, onTe
+       } else {
+         // Create new tenant
+         try {
+-          await database.createTenant(tenantData);
++          const created = await database.createTenant(tenantData);
++          void autoCreateLease({ id: created.id, propertyId, name: tenantData.name, phone: tenantData.phone, nationalId: tenantData.id, unitNumber: tenantData.unitNumber, rentAmount: tenantData.rentAmount, depositAmount: tenantData.depositAmount, leaseStart: tenantData.leaseStart, leaseEnd: tenantData.leaseEnd });
+         } catch (e) {
+           // The ID is already on a row here: offer to add it as another unit of the same tenant instead of failing.
+           if (e instanceof Error && /already exists/.test(e.message) && window.confirm('This ID number already has a unit in your records. Add this as another unit for the same tenant?')) {
+-            await database.createTenant({ ...tenantData, additionalUnit: true });
++            const created = await database.createTenant({ ...tenantData, additionalUnit: true });
++            void autoCreateLease({ id: created.id, propertyId, name: tenantData.name, phone: tenantData.phone, nationalId: tenantData.id, unitNumber: tenantData.unitNumber, rentAmount: tenantData.rentAmount, depositAmount: tenantData.depositAmount, leaseStart: tenantData.leaseStart, leaseEnd: tenantData.leaseEnd });
+           } else {
+             throw e;
+           }
+diff --git a/src/services/lease/autoLease.ts b/src/services/lease/autoLease.ts
+new file mode 100644
+index 0000000..5ec6d10
+--- /dev/null
++++ b/src/services/lease/autoLease.ts
+@@ -0,0 +1,34 @@
++// A new tenant gets their lease automatically: created from the tenant's own details (unit, rent, deposit, dates) with the default
++// clauses (+ the locked data clause, added by the PDF), then issued (PDF + SMS link) when we know the landlord's name. It never blocks or
++// fails the tenant being added: any problem is logged and the landlord can still make the lease from Leases.
++import { database } from '../database/Database';
++import { leaseApi } from './leaseApi';
++import { cloneDefaults } from './defaultClauses';
++import { generateLeasePDF } from '../pdf/LeasePDF';
++import { pdfToBase64 } from '../pdf/PDFService';
++
++/** true: create + generate the agreement PDF and send the tenant the link. false: only save the draft. */
++const AUTO_ISSUE = true;
++
++const iso = (d: Date) => d.toISOString().slice(0, 10);
++const addMonths = (d: string, n: number) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCMonth(t.getUTCMonth() + n); t.setUTCDate(t.getUTCDate() - 1); return iso(t); };
++
++export async function autoCreateLease(t: { id: number | string; propertyId: number; name: string; phone?: string; nationalId?: string | number; unitNumber?: string; rentAmount: number; depositAmount?: number; leaseStart?: string; leaseEnd?: string }): Promise<void> {
++  try {
++    const property = await database.getPropertyById(t.propertyId);
++    const start = t.leaseStart || iso(new Date());
++    const end = t.leaseEnd && t.leaseEnd > start ? t.leaseEnd : addMonths(start, 12);
++    const landlordName = (localStorage.getItem('lease.landlordName') || '').trim();
++    const input = {
++      tenantId: t.id, propertyId: t.propertyId, unitNumber: t.unitNumber || '', propertyName: property?.name || '', premises: property?.name || '',
++      landlordName: landlordName || 'The Landlord', tenantIdNo: t.nationalId != null ? String(t.nationalId) : '', startDate: start, endDate: end,
++      rent: t.rentAmount, deposit: t.depositAmount ?? t.rentAmount, dueDay: 5, noticeDays: 30, clauses: cloneDefaults(),
++    };
++    const { id } = await leaseApi.save(input);
++    if (!AUTO_ISSUE || !landlordName) return;   // no landlord name yet: stays a draft (Leases > Edit / issue), so a lease never goes out in the name "The Landlord"
++    const pdf = await generateLeasePDF({ ...input, tenantName: t.name, tenantPhone: t.phone }, `LSE-${id.slice(0, 6).toUpperCase()}`);
++    await leaseApi.issue(id, pdfToBase64(pdf));
++  } catch (e) {
++    console.warn('Auto lease failed (tenant was added):', e);
++  }
++}
+diff --git a/src/services/lease/defaultClauses.ts b/src/services/lease/defaultClauses.ts
+index ff58a64..0ebe77a 100644
+--- a/src/services/lease/defaultClauses.ts
++++ b/src/services/lease/defaultClauses.ts
+@@ -19,6 +19,15 @@ export const DEFAULT_CLAUSES: Clause[] = [
+   { id: 'law', title: 'Governing law', enabled: true, text: 'This agreement is governed by the laws of Kenya. Disputes shall first be discussed in good faith and, if unresolved, be referred to the competent tribunal or court.' },
+ ];
+ 
++/** Always part of every lease: cannot be edited, disabled or removed (the editor shows it read-only and the PDF adds it itself, so a saved lease cannot drop it). */
++export const LOCKED_CLAUSE_ID = 'data-use';
++export const LOCKED_CLAUSE: Clause = {
++  id: LOCKED_CLAUSE_ID, title: 'Use of data', enabled: true,
++  text: 'The Tenant and the Landlord agree that Plot Yangu and Samuhia may use the information in and around this tenancy (including tenancy, rent payment and account records) to run, secure and improve their services, to prevent fraud and abuse, to build and maintain rent payment histories and credit reports for the Tenant, and to produce anonymised or aggregated statistics. Personal data is handled in line with the Data Protection Act, 2019 of Kenya and is not sold to third parties. The Tenant may ask to see or correct their data through the Landlord or Samuhia.',
++};
++/** The clauses a lease really has: the editable ones (any stray copy of the locked clause removed) followed by the locked clause. */
++export const withLockedClauses = (clauses: Clause[]): Clause[] => [...clauses.filter((c) => c.id !== LOCKED_CLAUSE_ID), { ...LOCKED_CLAUSE }];
++
+ export const cloneDefaults = (): Clause[] => DEFAULT_CLAUSES.map((c) => ({ ...c }));
+ export const newClause = (): Clause => ({ id: `x${Date.now().toString(36)}${Math.floor(Math.random() * 1e3)}`, title: '', text: '', enabled: true, custom: true });
+ 
+diff --git a/src/services/pdf/LeasePDF.ts b/src/services/pdf/LeasePDF.ts
+index 3eed0df..ae20321 100644
+--- a/src/services/pdf/LeasePDF.ts
++++ b/src/services/pdf/LeasePDF.ts
+@@ -3,7 +3,7 @@
+ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+ import { BRAND_LOGOS } from './brandAssets';
+ import { Ctx, INK, MUTED, HAIR, W, H, M, CW, b64, clean, drawFooter, fit, wrap } from './PDFService';
+-import { fillPlaceholders } from '../lease/defaultClauses';
++import { fillPlaceholders, withLockedClauses } from '../lease/defaultClauses';
+ import type { LeaseInput } from '../lease/leaseApi';
+ 
+ const BOTTOM = 112;   // content stops above the footer rule (y = 92)
+@@ -64,7 +64,7 @@ export async function generateLeasePDF(l: LeaseInput & { tenantName: string; ten
+ 
+   // Clauses (only the enabled ones, numbered after removals)
+   let n = 0;
+-  for (const cl of l.clauses.filter((x) => x.enabled && (x.title.trim() || x.text.trim()))) {
++  for (const cl of withLockedClauses(l.clauses).filter((x) => x.enabled && (x.title.trim() || x.text.trim()))) {
+     n++; const body = wrap(f, clean(fillPlaceholders(cl.text, vars)), 9.5, CW, 400);
+     need(13 + 13 * Math.min(body.length, 3));
+     c!.t(fit(b, `${n}. ${cl.title}`, 10, CW), M, y, 10, true, INK); y -= 14;
