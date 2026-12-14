@@ -1,4 +1,6 @@
 // services/sync/FirebaseSyncService.ts - SIMPLIFIED VERSION
+import { idHighWater } from './idHighWater';
+import { isEnterpriseTier } from '../tier';
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { 
@@ -716,6 +718,7 @@ cleanup(userId?: number): void {
   private async syncPropertyDoc(userId: number, docSnap: any): Promise<boolean> {
     const data = docSnap.data();
     if (!data?.localId) return false;
+    idHighWater.bump('properties', Number(data.localId));   // soft-deleted ids stay reserved
     if (data.deleted === true) { await this.applyCloudDelete('properties', Number(data.localId)); return false; }
 
     const unclaimed = this.isUnclaimedDeskDoc(data);
@@ -756,6 +759,7 @@ cleanup(userId?: number): void {
   private async syncInvoiceDoc(userId: number, docSnap: any): Promise<boolean> {
     const data = docSnap.data();
     if (!data?.localId || !data?.tenantId || !data?.propertyId) return false;
+    if (Number(data.localId) < 1_000_000_000) idHighWater.bump('invoices', Number(data.localId));
     if (data.deleted === true) { await this.applyCloudDelete('invoices', Number(data.localId)); return false; }
 
     const unclaimed = this.isUnclaimedDeskDoc(data);
@@ -1728,7 +1732,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
   }
 
   private getCompanyInfo(user: User, company: any): any {
-    if ((user.tier === 'pro' || user.tier === 'business' || user.tier === 'enterprise') && company) {
+    if ((user.tier === 'pro' || user.tier === 'business' || isEnterpriseTier(user.tier)) && company) {
       return {
         name: company.name,
         address: company.address || '',
@@ -1831,7 +1835,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
   }
 
   canUserSync(user: any): boolean {
-    if (user.tier === 'business' || user.tier === 'solo' || user.tier === 'pro' || user.tier === 'enterprise') {
+    if (user.tier === 'business' || user.tier === 'solo' || user.tier === 'pro' || isEnterpriseTier(user.tier)) {
       return true;
     }
     return user.storage === true;

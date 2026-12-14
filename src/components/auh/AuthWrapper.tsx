@@ -1,4 +1,5 @@
 // components/auth/AuthWrapper.tsx - Enhanced with Firebase Auth + Multi-Device Support
+import { isEnterpriseTier } from '../../services/tier';
 import React, { useState, useEffect, useContext, useCallback, useRef } from 'react';
 import { bootstrapSession, clearSession } from '../../services/multiuser/sessionStore';
 import { adaptMemberLogin } from '../../services/multiuser/memberLogin';
@@ -146,6 +147,19 @@ const AuthWrapperScreen = () => {
 interface AuthProviderProps {
   children: React.ReactNode;
 }
+
+// Local SQLite users.tier CHECK only allows these; Firestore may hold newer/legacy names ('custom', 'starter', 'professional').
+const LOCAL_TIERS = ['free', 'low', 'business', 'pro', 'solo', 'enterprise', 'custom']; // 'custom' needs the Tables.tsx tier-CHECK migration
+const safeTier = (t: unknown): any => {
+  const v = String(t ?? 'free').toLowerCase().trim();
+  if (LOCAL_TIERS.includes(v)) return v;
+  const mapped = v === 'professional' ? 'pro' : 'free';
+  console.warn('[TIER] unsupported tier from Firestore:', t, '-> stored locally as', mapped);
+  return mapped;
+};
+
+// Last error from createLocalUserFromFirestore (shown in the sign-in alert)
+let lastLocalCreateError = '';
 
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
@@ -410,6 +424,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       firestoreUser = await adaptMemberLogin(firestoreUser);
       const fco = pickCompany(firestoreUser);
       console.log('Creating/updating local user from Firestore data - COMPLETE REPLACEMENT');
+      console.log('[LOCAL-ACCOUNT] input', { email: firestoreUser?.email, localId: firestoreUser?.localId, type: firestoreUser?.type, tier: firestoreUser?.tier, fco: !!fco });
       
       // Check if user already exists locally (by ID or email)
       let existingUser = await database.getUserById(firestoreUser.localId);
@@ -431,7 +446,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         // Update tier, type, and storage
         await database.updateUserTierAndType(
           existingUser.id,
-          firestoreUser.tier || 'free',
+          safeTier(firestoreUser.tier),
           firestoreUser.type || 'free',
           firestoreUser.storage || false
         );
@@ -481,7 +496,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           phone: firestoreUser.phone || 0,
           password: password, 
           type: firestoreUser.type || 'free',
-          tier: firestoreUser.tier || 'free'
+          tier: safeTier(firestoreUser.tier)
         },
         company: fco ? {
           name: fco.name,
@@ -501,7 +516,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         WHERE id = ?
       `;
       await database.db!.run(updateHashQuery, [
-        firestoreUser.tier || 'free',
+        safeTier(firestoreUser.tier),
         firestoreUser.type || 'free',
         firestoreUser.storage ? 1 : 0,
         firestoreUser.localId
@@ -511,7 +526,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       return result.user;
       
     } catch (error) {
-      console.error('Error creating/updating local user from Firestore:', error);
+      const msg = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      lastLocalCreateError = msg;
+      console.error('[LOCAL-ACCOUNT-FAIL]', msg, error, {
+        email: firestoreUser?.email, localId: firestoreUser?.localId, type: firestoreUser?.type,
+        tier: firestoreUser?.tier, memberOf: firestoreUser?.memberOf, creationType: firestoreUser?.creationType,
+        hasName: !!firestoreUser?.name, hasCompany: !!firestoreUser?.company, hasCompanyProfile: !!firestoreUser?.companyProfile
+      });
       return null;
     }
   };
@@ -673,7 +694,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   // Helper function to check if user can sync
   const canUserSync = (user: User): boolean => {
-    return user.tier === 'business' || user.tier === 'pro' || user.tier === 'solo' || user.tier === 'enterprise' || user.storage === true;
+    return user.tier === 'business' || user.tier === 'pro' || user.tier === 'solo' || isEnterpriseTier(user.tier) || user.storage === true;
   };
 
   // Initialize sync for eligible users - UPDATED for new flattened structure
@@ -691,7 +712,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           // Only update tier, type, and storage
           await database.updateUserTierAndType(
             user.id,
-            updatedUser.tier || 'free',
+            safeTier(updatedUser.tier),
             updatedUser.type || 'free', 
             updatedUser.storage || false
           );
@@ -815,8 +836,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       // Step 3: Create/update local user from Firestore data - COMPLETE REPLACEMENT
       const localUser = await createLocalUserFromFirestore(firestoreResult.user!, password);
       if (!localUser) {
-        alert('⚠️ Failed to create local account. Please try again.');
-        return { success: false, error: 'Failed to create local account' };
+        const why = lastLocalCreateError || 'unknown';
+        alert('⚠️ Failed to create local account.\n\nReason: ' + why);
+        return { success: false, error: 'Failed to create local account: ' + why };
       }
 
       // Step 4: Set user state

@@ -1,3 +1,4 @@
+import { isEnterpriseTier } from '../../services/tier';
 import PageHeader, { HeaderAction } from '../../components/ui/PageHeader';
 import { formatKES } from '../../utils/FormatUtils';
 import Money from '../../components/ui/Money';
@@ -101,11 +102,11 @@ const Properties: React.FC<PropertyListProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
 
-  const canSeeSummary = user?.tier === 'enterprise' || user?.tier === 'pro';
+  const canSeeSummary = isEnterpriseTier(user?.tier) || user?.tier === 'pro';
 
 
   const MAX_FREE_UNITS = USER_LIMITS[user!.tier].tenantsPerProperty;;
-  const canAddProperty = user!.tier === 'enterprise' || 
+  const canAddProperty = isEnterpriseTier(user!.tier) || 
   properties.length < USER_LIMITS[user!.tier].properties;
 
   const handlePricingModalClose = (planSelected?: string) => {

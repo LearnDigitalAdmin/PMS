@@ -1,4 +1,5 @@
 // App.tsx - Updated with Enhanced User State Management, Sync Integration, and Exit Confirmation
+import { isEnterpriseTier } from './services/tier';
 import React, { useState, useEffect, Suspense, useCallback, useRef } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, NavLink } from 'react-router-dom';
 import PWAPrompts from './pwa/PWAPrompts';
@@ -112,7 +113,8 @@ const StatusBar = () => {
   const getTierBadgeClasses = (tier: string) => {
     // Mobile/tablet bar is a brand gradient (translucent chips); md+ bar is a light/dark surface (tinted chips).
     switch (tier) {
-      case 'enterprise': return 'bg-purple-500/40 md:bg-purple-100 md:text-purple-700 dark:md:bg-purple-500/20 dark:md:text-purple-300';
+      case 'enterprise':
+      case 'custom': return 'bg-purple-500/40 md:bg-purple-100 md:text-purple-700 dark:md:bg-purple-500/20 dark:md:text-purple-300';
       case 'pro': return 'bg-blue-500/40 md:bg-blue-100 md:text-blue-700 dark:md:bg-blue-500/20 dark:md:text-blue-300';
       case 'business': return 'bg-blue-500/40 md:bg-blue-100 md:text-blue-700 dark:md:bg-blue-500/20 dark:md:text-blue-300';
       case 'low': return 'bg-green-500/40 md:bg-green-100 md:text-green-700 dark:md:bg-green-500/20 dark:md:text-green-300';
@@ -142,7 +144,7 @@ const StatusBar = () => {
           {smsCredits ?? '—'} SMS credits
         </span>
 
-        {!user.storage && user.tier !== 'business' && user.tier !== 'solo' && user.tier !== 'pro' && user.tier !== 'enterprise' && (
+        {!user.storage && user.tier !== 'business' && user.tier !== 'solo' && user.tier !== 'pro' && !isEnterpriseTier(user.tier) && (
           <AlertCircle className="w-3 h-3 text-yellow-300 md:text-amber-500 flex-shrink-0" />
         )}
 
@@ -208,7 +210,7 @@ const SidebarNavigation = () => {
             user.tier === 'business' || 
             user.tier === 'solo' ||
             user.tier === 'pro' || 
-            user.tier === 'enterprise' || 
+            isEnterpriseTier(user.tier) || 
             user.type === 'paid'
           ));
 
@@ -317,7 +319,7 @@ const BottomNavigation = () => {
             user.tier === 'business' ||
             user.tier === 'solo' ||
             user.tier === 'pro' ||
-            user.tier === 'enterprise' ||
+            isEnterpriseTier(user.tier) ||
             user.type === 'paid'
           ));
 
@@ -852,7 +854,7 @@ const App: React.FC = () => {
                   }
                 }
                 const canSync = u.tier === 'business' || u.tier === 'pro' || u.tier === 'solo' ||
-                                u.tier === 'enterprise' || u.storage === true;
+                                isEnterpriseTier(u.tier) || u.storage === true;
                 if (canSync && navigator.onLine) {
                   try { await initializeSyncService(u.id, 'app start'); }
                   catch (syncError) { console.error('❌ Sync initialization failed:', syncError); }
@@ -914,7 +916,7 @@ const App: React.FC = () => {
           const canSync = user.tier === 'business' || 
                          user.tier === 'pro' || 
                          user.tier === 'solo' || 
-                         user.tier === 'enterprise' || 
+                         isEnterpriseTier(user.tier) || 
                          user.storage;
           
           if (canSync && !listenersActiveRef.current) {
@@ -952,13 +954,13 @@ const App: React.FC = () => {
                 const nowCanSync = updatedUser.tier === 'business' || 
                                   updatedUser.tier === 'pro' || 
                                   updatedUser.tier === 'solo' || 
-                                  updatedUser.tier === 'enterprise' || 
+                                  isEnterpriseTier(updatedUser.tier) || 
                                   updatedUser.storage;
                 
                 const couldSyncBefore = user.tier === 'business' || 
                                        user.tier === 'pro' || 
                                        user.tier === 'solo' || 
-                                       user.tier === 'enterprise' || 
+                                       isEnterpriseTier(user.tier) || 
                                        user.storage;
                 
                 if (nowCanSync && !couldSyncBefore) {
@@ -1019,7 +1021,7 @@ const App: React.FC = () => {
         const canSync = user.tier === 'business' || 
                        user.tier === 'pro' || 
                        user.tier === 'solo' || 
-                       user.tier === 'enterprise' || 
+                       isEnterpriseTier(user.tier) || 
                        user.storage;
         
         if (canSync) {
@@ -1063,7 +1065,7 @@ const App: React.FC = () => {
         const canSync = user.tier === 'business' || 
                        user.tier === 'pro' || 
                        user.tier === 'solo' || 
-                       user.tier === 'enterprise' || 
+                       isEnterpriseTier(user.tier) || 
                        user.storage;
         
         // Re-initialize listeners if needed when tab regains focus

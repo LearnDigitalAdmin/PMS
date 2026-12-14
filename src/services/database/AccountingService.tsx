@@ -17,7 +17,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { db as fireDb } from './FirebaseSync';
 import { platformCostForMonth, withPlanFallback, addMonths, monthOf, type PlanFallback, type PlatformCharge, type PlatformCostMonth } from '../accounting/platformCosts';
 
-const PLAN_DOC_ID: Record<string, string> = { solo: 'solo', business: 'business', pro: 'pro', professional: 'pro', enterprise: 'enterprise' };
+const PLAN_DOC_ID: Record<string, string> = { solo: 'solo', business: 'business', pro: 'pro', professional: 'pro', enterprise: 'enterprise', custom: 'enterprise' };
 const PLAN_LABEL: Record<string, string> = { solo: 'Solo', business: 'Business', pro: 'Pro', enterprise: 'Enterprise' };
 const fallbackCache = new Map<number, { at: number; value: PlanFallback | null }>();
 

@@ -1,4 +1,6 @@
 // Database.tsx - Complete SQLite Database Implementation with Transaction Fixes
+import { idHighWater } from './idHighWater';
+import { isEnterpriseTier } from '../tier';
 import { type capSQLiteChanges } from '@capacitor-community/sqlite';
 import { leaseNext, currentSession, officeCodeOf } from '../multiuser/runtime';
 import { stampFor, paymentIdentity, officeInvoiceNumber, movesInvoice, APPLIED_SQL } from '../multiuser/stamp';
@@ -2164,8 +2166,9 @@ private async generateInvoiceId(): Promise<number> {
   // can't drag the app's sequence (and every future invoice ID) into that range.
   const query = `SELECT MAX(id) as max_id FROM invoices WHERE id >= 1111111 AND id < 1000000000`;
   const result = await this.db!.query(query);
-  const maxId = result.values?.[0]?.max_id || 1111110;
+  const maxId = Math.max(result.values?.[0]?.max_id || 1111110, idHighWater.get('invoices'));
   
+  idHighWater.bump('invoices', maxId + 1);
   return maxId + 1;
 }
 
@@ -2637,12 +2640,14 @@ async checkUserLimits(userId: number): Promise<{
   if (leased !== null) return leased;
   const query = `SELECT MAX(id) as max_id FROM properties WHERE id >= 111 AND id <= 11109`;
   const result = await this.db!.query(query);
-  const maxId = result.values?.[0]?.max_id || 110;
+  // Never reuse an id: also respect the highest id ever issued/seen (incl. soft-deleted cloud docs), not just the live rows.
+  const maxId = Math.max(result.values?.[0]?.max_id || 110, idHighWater.get('properties'));
   
   if (maxId >= 11109) {
     throw new Error('Maximum properties limit reached (11,000). Cannot create more properties.');
   }
   
+  idHighWater.bump('properties', maxId + 1);
   return maxId + 1;
 }
 
@@ -2942,7 +2947,7 @@ async checkUserLimits(userId: number): Promise<{
 
   private canUserSync(user: User): boolean {
     // Business and enterprise users always have sync
-    if (user.tier === 'business' || user.tier === 'pro' || user.tier === 'solo' || user.tier === 'enterprise') {
+    if (user.tier === 'business' || user.tier === 'pro' || user.tier === 'solo' || isEnterpriseTier(user.tier)) {
       return true;
     }
     

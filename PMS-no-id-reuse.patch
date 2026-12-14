@@ -1,0 +1,90 @@
+diff --git a/src/components/landlord/LandlordForm.tsx b/src/components/landlord/LandlordForm.tsx
+index 247498f..d5e6e9f 100644
+--- a/src/components/landlord/LandlordForm.tsx
++++ b/src/components/landlord/LandlordForm.tsx
+@@ -11,7 +11,7 @@ const Field: React.FC<{ label: string; children: React.ReactNode; hint?: string
+ const LandlordForm: React.FC<{ value: LandlordDraft; onChange: (v: LandlordDraft) => void; hideDeductions?: boolean; hidePhone?: boolean }> = ({ value: v, onChange, hideDeductions, hidePhone }) => {
+   const set = (p: Partial<LandlordDraft>) => onChange({ ...v, ...p });
+   const [banks, setBanks] = useState<{ name: string; code: string }[]>([]);
+-  useEffect(() => { if (v.payout.channel === 'bank' && !banks.length) AgentService.listKenyaBanks().then(setBanks).catch(() => undefined); }, [v.payout.channel, banks.length]);
++  useEffect(() => { if (v.payout.channel === 'bank' && !banks.length) AgentService.listKenyaBanks().then((l) => setBanks(l.filter((b, i, a) => a.findIndex((x) => x.code === b.code) === i))).catch(() => undefined); }, [v.payout.channel, banks.length]);
+   const num = (s: string) => (s === '' ? 0 : Number(s));
+   return (
+     <div className="space-y-3">
+diff --git a/src/services/database/Database.tsx b/src/services/database/Database.tsx
+index 3df2910..f9f6e0a 100644
+--- a/src/services/database/Database.tsx
++++ b/src/services/database/Database.tsx
+@@ -1,4 +1,5 @@
+ // Database.tsx - Complete SQLite Database Implementation with Transaction Fixes
++import { idHighWater } from './idHighWater';
+ import { isEnterpriseTier } from '../tier';
+ import { type capSQLiteChanges } from '@capacitor-community/sqlite';
+ import { leaseNext, currentSession, officeCodeOf } from '../multiuser/runtime';
+@@ -2165,8 +2166,9 @@ private async generateInvoiceId(): Promise<number> {
+   // can't drag the app's sequence (and every future invoice ID) into that range.
+   const query = `SELECT MAX(id) as max_id FROM invoices WHERE id >= 1111111 AND id < 1000000000`;
+   const result = await this.db!.query(query);
+-  const maxId = result.values?.[0]?.max_id || 1111110;
++  const maxId = Math.max(result.values?.[0]?.max_id || 1111110, idHighWater.get('invoices'));
+   
++  idHighWater.bump('invoices', maxId + 1);
+   return maxId + 1;
+ }
+ 
+@@ -2638,12 +2640,14 @@ async checkUserLimits(userId: number): Promise<{
+   if (leased !== null) return leased;
+   const query = `SELECT MAX(id) as max_id FROM properties WHERE id >= 111 AND id <= 11109`;
+   const result = await this.db!.query(query);
+-  const maxId = result.values?.[0]?.max_id || 110;
++  // Never reuse an id: also respect the highest id ever issued/seen (incl. soft-deleted cloud docs), not just the live rows.
++  const maxId = Math.max(result.values?.[0]?.max_id || 110, idHighWater.get('properties'));
+   
+   if (maxId >= 11109) {
+     throw new Error('Maximum properties limit reached (11,000). Cannot create more properties.');
+   }
+   
++  idHighWater.bump('properties', maxId + 1);
+   return maxId + 1;
+ }
+ 
+diff --git a/src/services/database/FirebaseSync.tsx b/src/services/database/FirebaseSync.tsx
+index 559349b..2ad3234 100644
+--- a/src/services/database/FirebaseSync.tsx
++++ b/src/services/database/FirebaseSync.tsx
+@@ -1,4 +1,5 @@
+ // services/sync/FirebaseSyncService.ts - SIMPLIFIED VERSION
++import { idHighWater } from './idHighWater';
+ import { isEnterpriseTier } from '../tier';
+ import { initializeApp } from 'firebase/app';
+ import { getAuth } from 'firebase/auth';
+@@ -717,6 +718,7 @@ cleanup(userId?: number): void {
+   private async syncPropertyDoc(userId: number, docSnap: any): Promise<boolean> {
+     const data = docSnap.data();
+     if (!data?.localId) return false;
++    idHighWater.bump('properties', Number(data.localId));   // soft-deleted ids stay reserved
+     if (data.deleted === true) { await this.applyCloudDelete('properties', Number(data.localId)); return false; }
+ 
+     const unclaimed = this.isUnclaimedDeskDoc(data);
+@@ -757,6 +759,7 @@ cleanup(userId?: number): void {
+   private async syncInvoiceDoc(userId: number, docSnap: any): Promise<boolean> {
+     const data = docSnap.data();
+     if (!data?.localId || !data?.tenantId || !data?.propertyId) return false;
++    if (Number(data.localId) < 1_000_000_000) idHighWater.bump('invoices', Number(data.localId));
+     if (data.deleted === true) { await this.applyCloudDelete('invoices', Number(data.localId)); return false; }
+ 
+     const unclaimed = this.isUnclaimedDeskDoc(data);
+diff --git a/src/services/database/idHighWater.ts b/src/services/database/idHighWater.ts
+new file mode 100644
+index 0000000..89b9407
+--- /dev/null
++++ b/src/services/database/idHighWater.ts
+@@ -0,0 +1,8 @@
++// Highest id ever issued or seen per table, per signed-in user. Ids must never be reused, even after a delete:
++// deletes are soft in the cloud (deleted: true), so a reused id would silently overwrite that tombstone/history.
++const who = (): string => { try { return String(JSON.parse(localStorage.getItem('currentUser') || 'null')?.id ?? '0'); } catch { return '0'; } };
++const key = (kind: string) => `idHW:${who()}:${kind}`;
++export const idHighWater = {
++  get(kind: 'properties' | 'invoices'): number { try { return Number(localStorage.getItem(key(kind))) || 0; } catch { return 0; } },
++  bump(kind: 'properties' | 'invoices', id: number): void { try { if (Number.isFinite(id) && id > this.get(kind)) localStorage.setItem(key(kind), String(id)); } catch { /* storage unavailable: local MAX still applies */ } },
++};

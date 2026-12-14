@@ -1,4 +1,5 @@
 // Firebase.tsx - Firebase Configuration and Services (Updated)
+import { isEnterpriseTier } from '../../services/tier';
 import { initializeApp } from 'firebase/app';
 import { 
   getAuth, 
@@ -521,7 +522,7 @@ export class PaymentService {
     // Platform cut by the landlord's plan (mirrors functions/src/desk/rentFees.ts): enterprise 0.2, pro 0.4, business 0.65, else 0.95
   static conveniencePctForTier(tier?: string): number {
     const t = String(tier ?? '').trim().toLowerCase();
-    return t === 'enterprise' ? 0.2 : (t === 'pro' || t === 'professional') ? 0.4 : t === 'business' ? 0.65 : 0.95;
+    return isEnterpriseTier(t) ? 0.2 : (t === 'pro' || t === 'professional') ? 0.4 : t === 'business' ? 0.65 : 0.95;
   }
 
   static calculateFees(amount: number, invoiceBalance: number, tier?: string): {

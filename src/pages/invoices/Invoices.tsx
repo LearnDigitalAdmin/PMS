@@ -1,3 +1,4 @@
+import { isEnterpriseTier } from '../../services/tier';
 import PageHeader, { HeaderAction } from '../../components/ui/PageHeader';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
@@ -58,7 +59,7 @@ const Invoices: React.FC<InvoicesProps> = ({ user, userCompany }) => {
   // Company info for PDF generation
   const companyInfo = useMemo(() => {
     // Use user's company for business/enterprise tiers, otherwise use default
-    if (user?.tier === 'business' || user?.tier === 'pro' || user?.tier === 'enterprise') {
+    if (user?.tier === 'business' || user?.tier === 'pro' || isEnterpriseTier(user?.tier)) {
       return userCompany ? {
         name: userCompany.name,
         address: userCompany.address || '',

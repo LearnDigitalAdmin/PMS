@@ -1,0 +1,43 @@
+diff --git a/src/services/database/Tables.tsx b/src/services/database/Tables.tsx
+index 52c6f86..cfcecee 100644
+--- a/src/services/database/Tables.tsx
++++ b/src/services/database/Tables.tsx
+@@ -223,7 +223,7 @@ export class Tables {
+         password_hash TEXT NOT NULL,
+         is_premium INTEGER DEFAULT 0,
+         type TEXT DEFAULT 'free' CHECK (type IN ('free', 'paid')),
+-        tier TEXT DEFAULT 'free' CHECK (tier IN ('free', 'low', 'business', 'pro', 'solo', 'enterprise')),
++        tier TEXT DEFAULT 'free' CHECK (tier IN ('free', 'low', 'business', 'pro', 'solo', 'enterprise', 'custom')),
+         storage INTEGER DEFAULT 0,
+         revenuecat_user_id TEXT,
+         selected_property_ids TEXT, -- JSON array of property IDs for restricted users
+@@ -874,6 +874,29 @@ export class Tables {
+         }
+       }
+ 
++      // users.tier CHECK: allow 'custom'. SQLite cannot ALTER a CHECK, and rebuilding `users` would cascade-delete
++      // every child table, so edit the stored CREATE text in place (data untouched). Idempotent.
++      try {
++        const r = await database.db.query(`SELECT sql FROM sqlite_master WHERE type='table' AND name='users'`);
++        const ddl: string = String((r.values?.[0] as any)?.sql ?? '');
++        if (ddl && ddl.includes(`'enterprise')`) && !ddl.includes(`'custom'`)) {
++          const v = await database.db.query('PRAGMA schema_version');
++          const ver = Number((v.values?.[0] as any)?.schema_version ?? 0);
++          await database.db.run('PRAGMA writable_schema = ON');
++          try {
++            await database.db.run(
++              `UPDATE sqlite_master SET sql = replace(sql, '''enterprise'')', '''enterprise'', ''custom'')') WHERE type='table' AND name='users'`
++            );
++            if (ver > 0) await database.db.run(`PRAGMA schema_version = ${ver + 1}`);
++          } finally {
++            await database.db.run('PRAGMA writable_schema = OFF');
++          }
++          console.log("[MIGRATE] users.tier CHECK now allows 'custom'");
++        }
++      } catch (error) {
++        console.warn("[MIGRATE] users.tier CHECK update failed (sign-in will map 'custom' to a legacy tier):", error);
++      }
++
+       // Accounting v2 backfills. All idempotent.
+       try {
+         await database.db.run(`UPDATE business_expenses SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL OR uid = ''`);

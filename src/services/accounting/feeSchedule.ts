@@ -33,6 +33,7 @@ export const PAYSTACK_CAP_MINOR = 300_000;            // KES 3,000
 export function normalizeTier(tier?: string | null): PlanTier {
   const t = String(tier ?? '').trim().toLowerCase();
   if (t === 'professional') return 'pro';
+  if (t === 'custom') return 'enterprise';   // negotiated plan: priced at the top tier
   return (Object.prototype.hasOwnProperty.call(PLATFORM_FEE_PCT, t) ? t : 'free') as PlanTier;
 }
 

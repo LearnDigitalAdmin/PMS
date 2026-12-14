@@ -11,7 +11,7 @@ const Field: React.FC<{ label: string; children: React.ReactNode; hint?: string 
 const LandlordForm: React.FC<{ value: LandlordDraft; onChange: (v: LandlordDraft) => void; hideDeductions?: boolean; hidePhone?: boolean }> = ({ value: v, onChange, hideDeductions, hidePhone }) => {
   const set = (p: Partial<LandlordDraft>) => onChange({ ...v, ...p });
   const [banks, setBanks] = useState<{ name: string; code: string }[]>([]);
-  useEffect(() => { if (v.payout.channel === 'bank' && !banks.length) AgentService.listKenyaBanks().then(setBanks).catch(() => undefined); }, [v.payout.channel, banks.length]);
+  useEffect(() => { if (v.payout.channel === 'bank' && !banks.length) AgentService.listKenyaBanks().then((l) => setBanks(l.filter((b, i, a) => a.findIndex((x) => x.code === b.code) === i))).catch(() => undefined); }, [v.payout.channel, banks.length]);
   const num = (s: string) => (s === '' ? 0 : Number(s));
   return (
     <div className="space-y-3">

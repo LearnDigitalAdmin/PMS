@@ -1,0 +1,258 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 744e25e..e4a4001 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -1,4 +1,5 @@
+ // App.tsx - Updated with Enhanced User State Management, Sync Integration, and Exit Confirmation
++import { isEnterpriseTier } from './services/tier';
+ import React, { useState, useEffect, Suspense, useCallback, useRef } from 'react';
+ import { BrowserRouter as Router, Routes, Route, Navigate, NavLink } from 'react-router-dom';
+ import PWAPrompts from './pwa/PWAPrompts';
+@@ -112,7 +113,8 @@ const StatusBar = () => {
+   const getTierBadgeClasses = (tier: string) => {
+     // Mobile/tablet bar is a brand gradient (translucent chips); md+ bar is a light/dark surface (tinted chips).
+     switch (tier) {
+-      case 'enterprise': return 'bg-purple-500/40 md:bg-purple-100 md:text-purple-700 dark:md:bg-purple-500/20 dark:md:text-purple-300';
++      case 'enterprise':
++      case 'custom': return 'bg-purple-500/40 md:bg-purple-100 md:text-purple-700 dark:md:bg-purple-500/20 dark:md:text-purple-300';
+       case 'pro': return 'bg-blue-500/40 md:bg-blue-100 md:text-blue-700 dark:md:bg-blue-500/20 dark:md:text-blue-300';
+       case 'business': return 'bg-blue-500/40 md:bg-blue-100 md:text-blue-700 dark:md:bg-blue-500/20 dark:md:text-blue-300';
+       case 'low': return 'bg-green-500/40 md:bg-green-100 md:text-green-700 dark:md:bg-green-500/20 dark:md:text-green-300';
+@@ -142,7 +144,7 @@ const StatusBar = () => {
+           {smsCredits ?? '—'} SMS credits
+         </span>
+ 
+-        {!user.storage && user.tier !== 'business' && user.tier !== 'solo' && user.tier !== 'pro' && user.tier !== 'enterprise' && (
++        {!user.storage && user.tier !== 'business' && user.tier !== 'solo' && user.tier !== 'pro' && !isEnterpriseTier(user.tier) && (
+           <AlertCircle className="w-3 h-3 text-yellow-300 md:text-amber-500 flex-shrink-0" />
+         )}
+ 
+@@ -208,7 +210,7 @@ const SidebarNavigation = () => {
+             user.tier === 'business' || 
+             user.tier === 'solo' ||
+             user.tier === 'pro' || 
+-            user.tier === 'enterprise' || 
++            isEnterpriseTier(user.tier) || 
+             user.type === 'paid'
+           ));
+ 
+@@ -317,7 +319,7 @@ const BottomNavigation = () => {
+             user.tier === 'business' ||
+             user.tier === 'solo' ||
+             user.tier === 'pro' ||
+-            user.tier === 'enterprise' ||
++            isEnterpriseTier(user.tier) ||
+             user.type === 'paid'
+           ));
+ 
+@@ -852,7 +854,7 @@ const App: React.FC = () => {
+                   }
+                 }
+                 const canSync = u.tier === 'business' || u.tier === 'pro' || u.tier === 'solo' ||
+-                                u.tier === 'enterprise' || u.storage === true;
++                                isEnterpriseTier(u.tier) || u.storage === true;
+                 if (canSync && navigator.onLine) {
+                   try { await initializeSyncService(u.id, 'app start'); }
+                   catch (syncError) { console.error('❌ Sync initialization failed:', syncError); }
+@@ -914,7 +916,7 @@ const App: React.FC = () => {
+           const canSync = user.tier === 'business' || 
+                          user.tier === 'pro' || 
+                          user.tier === 'solo' || 
+-                         user.tier === 'enterprise' || 
++                         isEnterpriseTier(user.tier) || 
+                          user.storage;
+           
+           if (canSync && !listenersActiveRef.current) {
+@@ -952,13 +954,13 @@ const App: React.FC = () => {
+                 const nowCanSync = updatedUser.tier === 'business' || 
+                                   updatedUser.tier === 'pro' || 
+                                   updatedUser.tier === 'solo' || 
+-                                  updatedUser.tier === 'enterprise' || 
++                                  isEnterpriseTier(updatedUser.tier) || 
+                                   updatedUser.storage;
+                 
+                 const couldSyncBefore = user.tier === 'business' || 
+                                        user.tier === 'pro' || 
+                                        user.tier === 'solo' || 
+-                                       user.tier === 'enterprise' || 
++                                       isEnterpriseTier(user.tier) || 
+                                        user.storage;
+                 
+                 if (nowCanSync && !couldSyncBefore) {
+@@ -1019,7 +1021,7 @@ const App: React.FC = () => {
+         const canSync = user.tier === 'business' || 
+                        user.tier === 'pro' || 
+                        user.tier === 'solo' || 
+-                       user.tier === 'enterprise' || 
++                       isEnterpriseTier(user.tier) || 
+                        user.storage;
+         
+         if (canSync) {
+@@ -1063,7 +1065,7 @@ const App: React.FC = () => {
+         const canSync = user.tier === 'business' || 
+                        user.tier === 'pro' || 
+                        user.tier === 'solo' || 
+-                       user.tier === 'enterprise' || 
++                       isEnterpriseTier(user.tier) || 
+                        user.storage;
+         
+         // Re-initialize listeners if needed when tab regains focus
+diff --git a/src/components/auh/AuthWrapper.tsx b/src/components/auh/AuthWrapper.tsx
+index a0dc724..7a544e2 100644
+--- a/src/components/auh/AuthWrapper.tsx
++++ b/src/components/auh/AuthWrapper.tsx
+@@ -1,4 +1,5 @@
+ // components/auth/AuthWrapper.tsx - Enhanced with Firebase Auth + Multi-Device Support
++import { isEnterpriseTier } from '../../services/tier';
+ import React, { useState, useEffect, useContext, useCallback, useRef } from 'react';
+ import { bootstrapSession, clearSession } from '../../services/multiuser/sessionStore';
+ import { adaptMemberLogin } from '../../services/multiuser/memberLogin';
+@@ -673,7 +674,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
+ 
+   // Helper function to check if user can sync
+   const canUserSync = (user: User): boolean => {
+-    return user.tier === 'business' || user.tier === 'pro' || user.tier === 'solo' || user.tier === 'enterprise' || user.storage === true;
++    return user.tier === 'business' || user.tier === 'pro' || user.tier === 'solo' || isEnterpriseTier(user.tier) || user.storage === true;
+   };
+ 
+   // Initialize sync for eligible users - UPDATED for new flattened structure
+diff --git a/src/pages/invoices/Invoices.tsx b/src/pages/invoices/Invoices.tsx
+index 5690ace..8eb55b4 100644
+--- a/src/pages/invoices/Invoices.tsx
++++ b/src/pages/invoices/Invoices.tsx
+@@ -1,3 +1,4 @@
++import { isEnterpriseTier } from '../../services/tier';
+ import PageHeader, { HeaderAction } from '../../components/ui/PageHeader';
+ import React, { useState, useEffect, useMemo } from 'react';
+ import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
+@@ -58,7 +59,7 @@ const Invoices: React.FC<InvoicesProps> = ({ user, userCompany }) => {
+   // Company info for PDF generation
+   const companyInfo = useMemo(() => {
+     // Use user's company for business/enterprise tiers, otherwise use default
+-    if (user?.tier === 'business' || user?.tier === 'pro' || user?.tier === 'enterprise') {
++    if (user?.tier === 'business' || user?.tier === 'pro' || isEnterpriseTier(user?.tier)) {
+       return userCompany ? {
+         name: userCompany.name,
+         address: userCompany.address || '',
+diff --git a/src/pages/payments/Firebase.tsx b/src/pages/payments/Firebase.tsx
+index 5ccaf94..1a23253 100644
+--- a/src/pages/payments/Firebase.tsx
++++ b/src/pages/payments/Firebase.tsx
+@@ -1,4 +1,5 @@
+ // Firebase.tsx - Firebase Configuration and Services (Updated)
++import { isEnterpriseTier } from '../../services/tier';
+ import { initializeApp } from 'firebase/app';
+ import { 
+   getAuth, 
+@@ -521,7 +522,7 @@ export class PaymentService {
+     // Platform cut by the landlord's plan (mirrors functions/src/desk/rentFees.ts): enterprise 0.2, pro 0.4, business 0.65, else 0.95
+   static conveniencePctForTier(tier?: string): number {
+     const t = String(tier ?? '').trim().toLowerCase();
+-    return t === 'enterprise' ? 0.2 : (t === 'pro' || t === 'professional') ? 0.4 : t === 'business' ? 0.65 : 0.95;
++    return isEnterpriseTier(t) ? 0.2 : (t === 'pro' || t === 'professional') ? 0.4 : t === 'business' ? 0.65 : 0.95;
+   }
+ 
+   static calculateFees(amount: number, invoiceBalance: number, tier?: string): {
+diff --git a/src/pages/properties/PropertyList.tsx b/src/pages/properties/PropertyList.tsx
+index f627b7c..3493ce7 100644
+--- a/src/pages/properties/PropertyList.tsx
++++ b/src/pages/properties/PropertyList.tsx
+@@ -1,3 +1,4 @@
++import { isEnterpriseTier } from '../../services/tier';
+ import PageHeader, { HeaderAction } from '../../components/ui/PageHeader';
+ import { formatKES } from '../../utils/FormatUtils';
+ import Money from '../../components/ui/Money';
+@@ -101,11 +102,11 @@ const Properties: React.FC<PropertyListProps> = ({
+   const fileInputRef = useRef<HTMLInputElement>(null);
+   const [imagePreview, setImagePreview] = useState<string>('');
+ 
+-  const canSeeSummary = user?.tier === 'enterprise' || user?.tier === 'pro';
++  const canSeeSummary = isEnterpriseTier(user?.tier) || user?.tier === 'pro';
+ 
+ 
+   const MAX_FREE_UNITS = USER_LIMITS[user!.tier].tenantsPerProperty;;
+-  const canAddProperty = user!.tier === 'enterprise' || 
++  const canAddProperty = isEnterpriseTier(user!.tier) || 
+   properties.length < USER_LIMITS[user!.tier].properties;
+ 
+   const handlePricingModalClose = (planSelected?: string) => {
+diff --git a/src/services/accounting/feeSchedule.ts b/src/services/accounting/feeSchedule.ts
+index 1fa369d..ef1d107 100644
+--- a/src/services/accounting/feeSchedule.ts
++++ b/src/services/accounting/feeSchedule.ts
+@@ -33,6 +33,7 @@ export const PAYSTACK_CAP_MINOR = 300_000;            // KES 3,000
+ export function normalizeTier(tier?: string | null): PlanTier {
+   const t = String(tier ?? '').trim().toLowerCase();
+   if (t === 'professional') return 'pro';
++  if (t === 'custom') return 'enterprise';   // negotiated plan: priced at the top tier
+   return (Object.prototype.hasOwnProperty.call(PLATFORM_FEE_PCT, t) ? t : 'free') as PlanTier;
+ }
+ 
+diff --git a/src/services/database/AccountingService.tsx b/src/services/database/AccountingService.tsx
+index 1ff2d0f..e9ce1e6 100644
+--- a/src/services/database/AccountingService.tsx
++++ b/src/services/database/AccountingService.tsx
+@@ -17,7 +17,7 @@ import { doc, getDoc } from 'firebase/firestore';
+ import { db as fireDb } from './FirebaseSync';
+ import { platformCostForMonth, withPlanFallback, addMonths, monthOf, type PlanFallback, type PlatformCharge, type PlatformCostMonth } from '../accounting/platformCosts';
+ 
+-const PLAN_DOC_ID: Record<string, string> = { solo: 'solo', business: 'business', pro: 'pro', professional: 'pro', enterprise: 'enterprise' };
++const PLAN_DOC_ID: Record<string, string> = { solo: 'solo', business: 'business', pro: 'pro', professional: 'pro', enterprise: 'enterprise', custom: 'enterprise' };
+ const PLAN_LABEL: Record<string, string> = { solo: 'Solo', business: 'Business', pro: 'Pro', enterprise: 'Enterprise' };
+ const fallbackCache = new Map<number, { at: number; value: PlanFallback | null }>();
+ 
+diff --git a/src/services/database/Database.tsx b/src/services/database/Database.tsx
+index 4db8a24..3df2910 100644
+--- a/src/services/database/Database.tsx
++++ b/src/services/database/Database.tsx
+@@ -1,4 +1,5 @@
+ // Database.tsx - Complete SQLite Database Implementation with Transaction Fixes
++import { isEnterpriseTier } from '../tier';
+ import { type capSQLiteChanges } from '@capacitor-community/sqlite';
+ import { leaseNext, currentSession, officeCodeOf } from '../multiuser/runtime';
+ import { stampFor, paymentIdentity, officeInvoiceNumber, movesInvoice, APPLIED_SQL } from '../multiuser/stamp';
+@@ -2942,7 +2943,7 @@ async checkUserLimits(userId: number): Promise<{
+ 
+   private canUserSync(user: User): boolean {
+     // Business and enterprise users always have sync
+-    if (user.tier === 'business' || user.tier === 'pro' || user.tier === 'solo' || user.tier === 'enterprise') {
++    if (user.tier === 'business' || user.tier === 'pro' || user.tier === 'solo' || isEnterpriseTier(user.tier)) {
+       return true;
+     }
+     
+diff --git a/src/services/database/FirebaseSync.tsx b/src/services/database/FirebaseSync.tsx
+index 0fb494f..559349b 100644
+--- a/src/services/database/FirebaseSync.tsx
++++ b/src/services/database/FirebaseSync.tsx
+@@ -1,4 +1,5 @@
+ // services/sync/FirebaseSyncService.ts - SIMPLIFIED VERSION
++import { isEnterpriseTier } from '../tier';
+ import { initializeApp } from 'firebase/app';
+ import { getAuth } from 'firebase/auth';
+ import { 
+@@ -1728,7 +1729,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
+   }
+ 
+   private getCompanyInfo(user: User, company: any): any {
+-    if ((user.tier === 'pro' || user.tier === 'business' || user.tier === 'enterprise') && company) {
++    if ((user.tier === 'pro' || user.tier === 'business' || isEnterpriseTier(user.tier)) && company) {
+       return {
+         name: company.name,
+         address: company.address || '',
+@@ -1831,7 +1832,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
+   }
+ 
+   canUserSync(user: any): boolean {
+-    if (user.tier === 'business' || user.tier === 'solo' || user.tier === 'pro' || user.tier === 'enterprise') {
++    if (user.tier === 'business' || user.tier === 'solo' || user.tier === 'pro' || isEnterpriseTier(user.tier)) {
+       return true;
+     }
+     return user.storage === true;
+diff --git a/src/services/tier.ts b/src/services/tier.ts
+new file mode 100644
+index 0000000..a67ae7c
+--- /dev/null
++++ b/src/services/tier.ts
+@@ -0,0 +1,2 @@
++// One place for plan-tier rules. 'custom' is a negotiated enterprise-grade plan: it must get everything 'enterprise' gets.
++export const isEnterpriseTier = (t?: unknown): boolean => t === 'enterprise' || t === 'custom';
