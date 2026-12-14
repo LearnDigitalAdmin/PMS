@@ -283,8 +283,8 @@ const Properties: React.FC<PropertyListProps> = ({
     const problem = validateUnitSpecs(unitSpecs);
     setUnitError(problem || '');
     if (problem) return;
-    if (accountType === 'agency' && (!landlord.name.trim() || !landlord.payout.accountNumber.trim())) {
-      setUnitError('Enter the landlord name and payout account to generate the management agreement.'); return;
+    if (accountType === 'agency' && (!landlord.name.trim() || !landlord.payout.accountNumber.trim() || !/^\S+@\S+\.\S+$/.test(landlord.email.trim()))) {
+      setUnitError('Enter the landlord name, email and payout account to generate the management agreement.'); return;
     }
 
     try {

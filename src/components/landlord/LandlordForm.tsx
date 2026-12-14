@@ -17,10 +17,10 @@ const LandlordForm: React.FC<{ value: LandlordDraft; onChange: (v: LandlordDraft
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
         <Field label="Landlord full name"><input className={inp} value={v.name} onChange={(e) => set({ name: e.target.value })} /></Field>
-        {!hidePhone && <Field label="Landlord phone (Safaricom)"><input className={inp} inputMode="tel" value={v.phone} onChange={(e) => set({ phone: e.target.value })} placeholder="0712 345 678" /></Field>}
+        {!hidePhone && <Field label="Landlord phone (optional: Safaricom or +international)"><input className={inp} inputMode="tel" value={v.phone} onChange={(e) => set({ phone: e.target.value })} placeholder="0712 345 678" /></Field>}
         <Field label="ID / Passport no."><input className={inp} value={v.idNo} onChange={(e) => set({ idNo: e.target.value })} /></Field>
         <Field label="KRA PIN (optional)"><input className={inp} value={v.kraPin} onChange={(e) => set({ kraPin: e.target.value.toUpperCase() })} /></Field>
-        <Field label="Email (optional)"><input className={inp} value={v.email} onChange={(e) => set({ email: e.target.value })} /></Field>
+        <Field label="Landlord email (required)" hint="Agreement, receipts and Landlord Watch codes are sent here."><input className={inp} value={v.email} onChange={(e) => set({ email: e.target.value })} /></Field>
         <Field label="Postal / physical address (optional)"><input className={inp} value={v.address} onChange={(e) => set({ address: e.target.value })} /></Field>
       </div>
       <div className="grid grid-cols-2 gap-3">
@@ -48,6 +48,7 @@ const LandlordForm: React.FC<{ value: LandlordDraft; onChange: (v: LandlordDraft
         <Field label="Notice (days)"><input className={inp} type="number" min={7} max={180} value={v.noticeDays} onChange={(e) => set({ noticeDays: num(e.target.value) })} /></Field>
       </div>
       <Field label="Extra agency phones for alerts (optional)" hint="Comma separated Safaricom numbers. The account owner's number is always included."><input className={inp} value={v.notifyPhones} onChange={(e) => set({ notifyPhones: e.target.value })} /></Field>
+      <Field label="Extra agency emails for alerts (optional)" hint="The account owner's email is always included."><input className={inp} value={v.notifyEmails} onChange={(e) => set({ notifyEmails: e.target.value })} /></Field>
       {!hideDeductions && (
         <div>
           <div className="text-xs font-medium text-ink-soft mb-1">Pre-agreed deductions (cut from rent, carried over if rent is too small)</div>
