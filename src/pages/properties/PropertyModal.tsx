@@ -1,6 +1,8 @@
 import React, { memo } from 'react';
 import { X, ImageIcon } from 'lucide-react';
 import UnitsBuilder from './UnitsBuilder';
+import LandlordForm from '../../components/landlord/LandlordForm';
+import type { LandlordDraft } from '../../services/landlord/landlordApi';
 import type { UnitSpec } from '../../services/database/Units';
 
 interface PropertyFormData {
@@ -41,6 +43,9 @@ interface PropertyModalProps {
   offices?: { id: string; name: string }[];
   /** Office preselected in the picker (the header office switcher's choice). */
   defaultOfficeId?: string;
+  /** Agency accounts: landlord details + payout + agreement terms, collected when the property is added. */
+  landlord?: LandlordDraft;
+  setLandlord?: (v: LandlordDraft) => void;
 }
 
 const PropertyModal: React.FC<PropertyModalProps> = memo(({
@@ -62,6 +67,8 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
   setUnitSpecs,
   unitError,
   isEdit,
+  landlord,
+  setLandlord,
   offices,
   defaultOfficeId
 }) => {
@@ -150,6 +157,14 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
               <p className="text-ink-subtle text-xs mt-1">Owner ID: <span className="font-semibold text-ink-soft">{ownerId}</span></p>
             )}
           </div>
+
+          {landlord && setLandlord && !isEdit && (
+            <div className="border border-line rounded-2xl p-4">
+              <div className="font-medium text-ink mb-1">Landlord &amp; management agreement</div>
+              <p className="text-xs text-ink-subtle mb-3">Landlord phone above is used for alerts. A legal agreement is generated and sent to the landlord when you save.</p>
+              <LandlordForm value={landlord} onChange={setLandlord} hidePhone />
+            </div>
+          )}
 
           {/* Address */}
           <div>

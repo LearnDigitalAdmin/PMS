@@ -30,6 +30,7 @@ import SummariesModal from './Summaries';
 import TrialStatsBanner from '../../components/ui/TrialStatsBanner';
 import { useSession } from '../shared/ports';
 import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
+import { brandForAgreement, emptyLandlord, landlordApi, type LandlordDraft } from '../../services/landlord/landlordApi';
 
 interface PropertyListProps {
   onNavigateToProperty: (property: PropertyWithUnits) => void;
@@ -94,6 +95,7 @@ const Properties: React.FC<PropertyListProps> = ({
   const [formErrors, setFormErrors] = useState<Partial<PropertyFormData>>({});
   const [unitSpecs, setUnitSpecs] = useState<UnitSpec[]>([newUnitSpec()]);
   const [unitError, setUnitError] = useState('');
+  const [landlord, setLandlord] = useState<LandlordDraft>(emptyLandlord());
   
   // Image handling refs
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -280,6 +282,9 @@ const Properties: React.FC<PropertyListProps> = ({
     const problem = validateUnitSpecs(unitSpecs);
     setUnitError(problem || '');
     if (problem) return;
+    if (accountType === 'agency' && (!landlord.name.trim() || !landlord.payout.accountNumber.trim())) {
+      setUnitError('Enter the landlord name and payout account to generate the management agreement.'); return;
+    }
 
     try {
       const propertyInput: PropertyInput = {
@@ -299,9 +304,18 @@ const Properties: React.FC<PropertyListProps> = ({
 
       // Pull any properties created elsewhere (e.g. Samuhia Desk) first, so the next local ID can't collide with one
       await firebaseSyncService.pullBeforeCreate(currentUserId, 'properties');
-      await database.createProperty(propertyInput);
+      const created = await database.createProperty(propertyInput);
+      if (accountType === 'agency' && created?.id != null) {
+        // Property is saved; landlord payout setup + agreement run on the server. A failure here never loses the property.
+        try {
+          await landlordApi.save(created.id, { propertyName: propertyInput.name, propertyAddress: propertyInput.address, officeId: propertyInput.officeId, brand: brandForAgreement(propertyInput.officeId), draft: { ...landlord, phone: formData.ownerPhone, commissionPct: landlord.commissionPct || formData.agentCommissionRate } });
+        } catch (err) {
+          window.alert(`Property saved, but landlord setup failed: ${(err as Error).message}. Open the property > Landlord to retry.`);
+        }
+      }
       await loadProperties();
       setShowAddModal(false);
+      setLandlord(emptyLandlord());
       console.log('Property created successfully', propertyInput);
       resetForm();
     } catch (error) {
@@ -837,6 +851,8 @@ const Properties: React.FC<PropertyListProps> = ({
         title="Add New Property"
         offices={officeChoices}
         defaultOfficeId={headerOfficeId}
+        landlord={accountType === 'agency' ? landlord : undefined}
+        setLandlord={setLandlord}
         onSubmit={handleAddProperty}
         formData={formData}
         setFormData={setFormData}

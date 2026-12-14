@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { formatKES } from '../../utils/FormatUtils';
+import LandlordPanel from '../../components/landlord/LandlordPanel';
+import { brandForAgreement } from '../../services/landlord/landlordApi';
+import { useSession } from '../shared/ports';
 import Money from '../../components/ui/Money';
 import { checkSafaricomPhone } from '../../utils/safaricom';
 import {
@@ -74,6 +77,8 @@ const Property: React.FC<PropertyProps> = ({
   });
   const [selectedYear] = useState<number>(() => new Date().getFullYear());
   const [showEditModal, setShowEditModal] = useState(false);
+  const [showLandlord, setShowLandlord] = useState(false);
+  const { accountType: sessionAccountType } = useSession();
   const [showDiscardDialog, setShowDiscardDialog] = useState(false);
   const [formData, setFormData] = useState<PropertyFormData>({
     name: '',
@@ -381,6 +386,9 @@ return (
                 <ClipboardList className="w-4 h-4 mr-2" />
                 Sheet
               </button>
+              {sessionAccountType === 'agency' && property && (
+                <button onClick={() => setShowLandlord(true)} className="inline-flex items-center px-4 py-2 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted">Landlord</button>
+              )}
               <button
                 onClick={openEditModal}
                 className="inline-flex items-center px-4 py-2 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted transition-all"
@@ -938,6 +946,9 @@ return (
         recipients={property?.tenants?.map(t => ({ id: t.id, name: t.name, phone: t.phone })) ?? []}
         senderSignature={senderSignature}
       />
+      {showLandlord && property && (
+        <LandlordPanel propertyId={propertyId} propertyName={property.name} brand={brandForAgreement()} onClose={() => setShowLandlord(false)} />
+      )}
     </div>
   );
 };

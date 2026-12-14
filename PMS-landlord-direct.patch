@@ -1,0 +1,397 @@
+diff --git a/src/components/landlord/LandlordForm.tsx b/src/components/landlord/LandlordForm.tsx
+new file mode 100644
+index 0000000..247498f
+--- /dev/null
++++ b/src/components/landlord/LandlordForm.tsx
+@@ -0,0 +1,68 @@
++import React, { useEffect, useState } from 'react';
++import type { LandlordDraft } from '../../services/landlord/landlordApi';
++import { AgentService } from '../../pages/payments/Firebase';
++
++const inp = 'w-full px-3 py-2 border border-line rounded-xl text-sm';
++const Field: React.FC<{ label: string; children: React.ReactNode; hint?: string }> = ({ label, children, hint }) => (
++  <label className="block"><span className="block text-xs font-medium text-ink-soft mb-1">{label}</span>{children}{hint && <span className="block text-[11px] text-ink-subtle mt-1">{hint}</span>}</label>
++);
++
++/** Landlord details + payout account + agreement terms. Controlled; used in Add Property and in the landlord panel. */
++const LandlordForm: React.FC<{ value: LandlordDraft; onChange: (v: LandlordDraft) => void; hideDeductions?: boolean; hidePhone?: boolean }> = ({ value: v, onChange, hideDeductions, hidePhone }) => {
++  const set = (p: Partial<LandlordDraft>) => onChange({ ...v, ...p });
++  const [banks, setBanks] = useState<{ name: string; code: string }[]>([]);
++  useEffect(() => { if (v.payout.channel === 'bank' && !banks.length) AgentService.listKenyaBanks().then(setBanks).catch(() => undefined); }, [v.payout.channel, banks.length]);
++  const num = (s: string) => (s === '' ? 0 : Number(s));
++  return (
++    <div className="space-y-3">
++      <div className="grid grid-cols-2 gap-3">
++        <Field label="Landlord full name"><input className={inp} value={v.name} onChange={(e) => set({ name: e.target.value })} /></Field>
++        {!hidePhone && <Field label="Landlord phone (Safaricom)"><input className={inp} inputMode="tel" value={v.phone} onChange={(e) => set({ phone: e.target.value })} placeholder="0712 345 678" /></Field>}
++        <Field label="ID / Passport no."><input className={inp} value={v.idNo} onChange={(e) => set({ idNo: e.target.value })} /></Field>
++        <Field label="KRA PIN (optional)"><input className={inp} value={v.kraPin} onChange={(e) => set({ kraPin: e.target.value.toUpperCase() })} /></Field>
++        <Field label="Email (optional)"><input className={inp} value={v.email} onChange={(e) => set({ email: e.target.value })} /></Field>
++        <Field label="Postal / physical address (optional)"><input className={inp} value={v.address} onChange={(e) => set({ address: e.target.value })} /></Field>
++      </div>
++      <div className="grid grid-cols-2 gap-3">
++        <Field label="Payout to"><select className={inp} value={v.payout.channel} onChange={(e) => set({ payout: { ...v.payout, channel: e.target.value as 'mpesa' | 'bank' } })}><option value="mpesa">M-Pesa (Safaricom number)</option><option value="bank">Bank account</option></select></Field>
++        <Field label={v.payout.channel === 'mpesa' ? 'M-Pesa number' : 'Account number'}><input className={inp} value={v.payout.accountNumber} onChange={(e) => set({ payout: { ...v.payout, accountNumber: e.target.value } })} /></Field>
++        {v.payout.channel === 'bank' && (
++          <Field label="Bank"><select className={inp} value={v.payout.bankCode || ''} onChange={(e) => set({ payout: { ...v.payout, bankCode: e.target.value, bankName: banks.find((b) => b.code === e.target.value)?.name } })}><option value="">Select bank</option>{banks.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}</select></Field>
++        )}
++      </div>
++      <div className="grid grid-cols-2 gap-3">
++        <Field label="Payment mode" hint={v.mode === 'direct' ? 'Rent is split at payment: landlord gets their net share directly.' : 'Agency collects, then remits to the landlord.'}>
++          <select className={inp} value={v.mode} onChange={(e) => set({ mode: e.target.value as 'direct' | 'legacy' })}><option value="direct">Direct pay (split to landlord)</option><option value="legacy">Agency collects, then pays landlord</option></select>
++        </Field>
++        <Field label="Commission (% of rent)"><input className={inp} type="number" min={0} max={50} step="0.5" value={v.commissionPct} onChange={(e) => set({ commissionPct: num(e.target.value) })} /></Field>
++        <Field label="Tenants pay by day"><input className={inp} type="number" min={1} max={28} value={v.collectByDay} onChange={(e) => set({ collectByDay: num(e.target.value) })} /></Field>
++        {v.mode === 'legacy' && (
++          <Field label="Landlord is paid">
++            <div className="flex gap-2">
++              <select className={inp} value={v.settleKind} onChange={(e) => set({ settleKind: e.target.value as 'within' | 'on' })}><option value="within">within X days</option><option value="on">on day of month</option></select>
++              <input className={inp} type="number" min={0} max={30} value={v.settleKind === 'within' ? v.settleWithinDays : v.settleOnDay} onChange={(e) => set(v.settleKind === 'within' ? { settleWithinDays: num(e.target.value) } : { settleOnDay: num(e.target.value) })} />
++            </div>
++          </Field>
++        )}
++        <Field label="Agreement term (months)"><input className={inp} type="number" min={1} max={120} value={v.termMonths} onChange={(e) => set({ termMonths: num(e.target.value) })} /></Field>
++        <Field label="Notice (days)"><input className={inp} type="number" min={7} max={180} value={v.noticeDays} onChange={(e) => set({ noticeDays: num(e.target.value) })} /></Field>
++      </div>
++      <Field label="Extra agency phones for alerts (optional)" hint="Comma separated Safaricom numbers. The account owner's number is always included."><input className={inp} value={v.notifyPhones} onChange={(e) => set({ notifyPhones: e.target.value })} /></Field>
++      {!hideDeductions && (
++        <div>
++          <div className="text-xs font-medium text-ink-soft mb-1">Pre-agreed deductions (cut from rent, carried over if rent is too small)</div>
++          {v.deductions.map((d, i) => (
++            <div key={i} className="flex gap-2 mb-2">
++              <input className={inp} placeholder="e.g. Gate repair" value={d.label} onChange={(e) => set({ deductions: v.deductions.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
++              <input className={`${inp} w-32`} type="number" min={0} placeholder="KES" value={d.amount || ''} onChange={(e) => set({ deductions: v.deductions.map((x, j) => (j === i ? { ...x, amount: num(e.target.value) } : x)) })} />
++              <button type="button" className="px-2 text-red-600" onClick={() => set({ deductions: v.deductions.filter((_, j) => j !== i) })}>×</button>
++            </div>
++          ))}
++          <button type="button" className="text-sm text-blue-600" onClick={() => set({ deductions: [...v.deductions, { label: '', amount: 0 }] })}>+ Add deduction</button>
++        </div>
++      )}
++      <Field label="Special terms (optional)"><textarea className={inp} rows={2} value={v.extraTerms} onChange={(e) => set({ extraTerms: e.target.value })} /></Field>
++    </div>
++  );
++};
++export default LandlordForm;
+diff --git a/src/components/landlord/LandlordPanel.tsx b/src/components/landlord/LandlordPanel.tsx
+new file mode 100644
+index 0000000..5162eed
+--- /dev/null
++++ b/src/components/landlord/LandlordPanel.tsx
+@@ -0,0 +1,64 @@
++import React, { useCallback, useEffect, useState } from 'react';
++import { X } from 'lucide-react';
++import LandlordForm from './LandlordForm';
++import { emptyLandlord, landlordApi, type LandlordDraft, type LandlordRecord } from '../../services/landlord/landlordApi';
++
++const kes = (m: number) => `KES ${(m / 100).toLocaleString('en-KE')}`;
++
++/** Landlord & agreement for one property: status, agreement link, deductions, remittance (legacy), update details. */
++const LandlordPanel: React.FC<{ propertyId: string | number; propertyName: string; officeId?: string; brand?: Record<string, unknown>; onClose: () => void }> = ({ propertyId, propertyName, officeId, brand, onClose }) => {
++  const [rec, setRec] = useState<LandlordRecord | null | undefined>(undefined);
++  const [draft, setDraft] = useState<LandlordDraft>(emptyLandlord());
++  const [edit, setEdit] = useState(false);
++  const [busy, setBusy] = useState(false);
++  const [msg, setMsg] = useState('');
++  const [dl, setDl] = useState({ label: '', amount: 0 });
++  const [owed, setOwed] = useState<number | null>(null);
++
++  const load = useCallback(async () => {
++    try {
++      const r = await landlordApi.get(propertyId); setRec(r); setEdit(false);
++      if (r.mode === 'legacy') landlordApi.owed(propertyId).then((o) => setOwed(o.owedMinor)).catch(() => undefined);
++    } catch { setRec(null); setEdit(true); }
++  }, [propertyId]);
++  useEffect(() => { void load(); }, [load]);
++  useEffect(() => {
++    if (rec) setDraft({ ...emptyLandlord(rec.commissionPct), name: rec.landlord.name, phone: rec.landlord.phone, email: rec.landlord.email || '', idNo: rec.landlord.idNo || '', kraPin: rec.landlord.kraPin || '', address: rec.landlord.address || '', mode: rec.mode, commissionPct: rec.commissionPct, termMonths: rec.termMonths, noticeDays: rec.noticeDays, collectByDay: rec.settlement.collectByDay, settleKind: rec.settlement.settleOnDay ? 'on' : 'within', settleWithinDays: rec.settlement.settleWithinDays ?? 3, settleOnDay: rec.settlement.settleOnDay ?? 10, notifyPhones: rec.notifyPhones.join(', ') });
++  }, [rec]);
++
++  const run = async (f: () => Promise<unknown>, ok: string) => { setBusy(true); setMsg(''); try { await f(); setMsg(ok); await load(); } catch (e) { setMsg((e as Error).message || 'Failed'); } finally { setBusy(false); } };
++  const open = (rec?.deductions || []).filter((d) => d.status === 'open');
++
++  return (
++    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3" onClick={onClose}>
++      <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5" onClick={(e) => e.stopPropagation()}>
++        <div className="flex justify-between items-center mb-3"><h2 className="font-semibold text-ink">Landlord &amp; agreement · {propertyName}</h2><button onClick={onClose}><X size={18} /></button></div>
++        {rec === undefined && <p className="text-sm text-ink-subtle">Loading…</p>}
++        {rec && !edit && (
++          <div className="space-y-3 text-sm">
++            <div><b>{rec.landlord.name}</b> · {rec.landlord.phone} · payout {rec.payout.label} {rec.payout.accountNumber}</div>
++            <div>{rec.mode === 'direct' ? 'Direct pay (split to landlord)' : 'Agency collects, then pays landlord'} · commission {rec.commissionPct}% · agreement v{rec.version}</div>
++            {rec.link && <div className="flex gap-3"><a className="text-blue-600 underline" href={rec.link} target="_blank" rel="noreferrer">View agreement</a><a className="text-blue-600 underline" href={`${rec.link}?dl=1`}>Download PDF</a></div>}
++            <div>
++              <div className="font-medium mb-1">Deductions</div>
++              {open.length === 0 && <div className="text-ink-subtle">None open.</div>}
++              {open.map((d) => (<div key={d.id} className="flex justify-between py-1 border-b border-line"><span>{d.label}</span><span>{kes(d.remainingMinor)} of {kes(d.totalMinor)} <button className="text-red-600 ml-2" disabled={busy} onClick={() => run(() => landlordApi.cancelDeduction(propertyId, d.id), 'Cancelled')}>cancel</button></span></div>))}
++              <div className="flex gap-2 mt-2"><input className="flex-1 px-3 py-2 border border-line rounded-xl" placeholder="Reason" value={dl.label} onChange={(e) => setDl({ ...dl, label: e.target.value })} /><input className="w-28 px-3 py-2 border border-line rounded-xl" type="number" placeholder="KES" value={dl.amount || ''} onChange={(e) => setDl({ ...dl, amount: Number(e.target.value) })} /><button className="px-3 rounded-xl bg-blue-600 text-white" disabled={busy || !dl.label || dl.amount <= 0} onClick={() => run(async () => { await landlordApi.addDeduction(propertyId, dl.label, dl.amount); setDl({ label: '', amount: 0 }); }, 'Added; landlord notified')}>Add</button></div>
++            </div>
++            {rec.mode === 'legacy' && (<div className="flex items-center justify-between"><span>Owed to landlord: <b>{owed == null ? '…' : kes(owed)}</b></span><button className="px-3 py-2 rounded-xl bg-green-600 text-white" disabled={busy || !owed} onClick={() => run(() => landlordApi.payout(propertyId), 'Remitted')}>Pay landlord now</button></div>)}
++            <button className="text-blue-600" onClick={() => setEdit(true)}>Update details / regenerate agreement</button>
++          </div>
++        )}
++        {edit && (
++          <div className="space-y-3">
++            {rec && <p className="text-xs text-ink-subtle">Re-enter the payout account to confirm it. Saving regenerates and re-sends the agreement.</p>}
++            <LandlordForm value={draft} onChange={setDraft} hideDeductions />
++            <button className="w-full py-2.5 rounded-xl bg-blue-600 text-white disabled:opacity-50" disabled={busy || !draft.name || !draft.payout.accountNumber} onClick={() => run(() => landlordApi.save(propertyId, { propertyName, officeId, draft, brand }), 'Saved. Agreement generated and sent.')}>{busy ? 'Working…' : 'Save and generate agreement'}</button>
++          </div>
++        )}
++        {msg && <p className="mt-3 text-sm text-ink-soft">{msg}</p>}
++      </div>
++    </div>
++  );
++};
++export default LandlordPanel;
+diff --git a/src/pages/properties/Properties.tsx b/src/pages/properties/Properties.tsx
+index e88c286..c2b07ff 100644
+--- a/src/pages/properties/Properties.tsx
++++ b/src/pages/properties/Properties.tsx
+@@ -1,5 +1,8 @@
+ import React, { useState, useEffect } from 'react';
+ import { formatKES } from '../../utils/FormatUtils';
++import LandlordPanel from '../../components/landlord/LandlordPanel';
++import { brandForAgreement } from '../../services/landlord/landlordApi';
++import { useSession } from '../shared/ports';
+ import Money from '../../components/ui/Money';
+ import { checkSafaricomPhone } from '../../utils/safaricom';
+ import {
+@@ -74,6 +77,8 @@ const Property: React.FC<PropertyProps> = ({
+   });
+   const [selectedYear] = useState<number>(() => new Date().getFullYear());
+   const [showEditModal, setShowEditModal] = useState(false);
++  const [showLandlord, setShowLandlord] = useState(false);
++  const { accountType: sessionAccountType } = useSession();
+   const [showDiscardDialog, setShowDiscardDialog] = useState(false);
+   const [formData, setFormData] = useState<PropertyFormData>({
+     name: '',
+@@ -381,6 +386,9 @@ return (
+                 <ClipboardList className="w-4 h-4 mr-2" />
+                 Sheet
+               </button>
++              {sessionAccountType === 'agency' && property && (
++                <button onClick={() => setShowLandlord(true)} className="inline-flex items-center px-4 py-2 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted">Landlord</button>
++              )}
+               <button
+                 onClick={openEditModal}
+                 className="inline-flex items-center px-4 py-2 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted transition-all"
+@@ -938,6 +946,9 @@ return (
+         recipients={property?.tenants?.map(t => ({ id: t.id, name: t.name, phone: t.phone })) ?? []}
+         senderSignature={senderSignature}
+       />
++      {showLandlord && property && (
++        <LandlordPanel propertyId={propertyId} propertyName={property.name} brand={brandForAgreement()} onClose={() => setShowLandlord(false)} />
++      )}
+     </div>
+   );
+ };
+diff --git a/src/pages/properties/PropertyList.tsx b/src/pages/properties/PropertyList.tsx
+index f2866a6..f627b7c 100644
+--- a/src/pages/properties/PropertyList.tsx
++++ b/src/pages/properties/PropertyList.tsx
+@@ -30,6 +30,7 @@ import SummariesModal from './Summaries';
+ import TrialStatsBanner from '../../components/ui/TrialStatsBanner';
+ import { useSession } from '../shared/ports';
+ import { useOfficeFilter } from '../../components/shell/officeFilterCtx';
++import { brandForAgreement, emptyLandlord, landlordApi, type LandlordDraft } from '../../services/landlord/landlordApi';
+ 
+ interface PropertyListProps {
+   onNavigateToProperty: (property: PropertyWithUnits) => void;
+@@ -94,6 +95,7 @@ const Properties: React.FC<PropertyListProps> = ({
+   const [formErrors, setFormErrors] = useState<Partial<PropertyFormData>>({});
+   const [unitSpecs, setUnitSpecs] = useState<UnitSpec[]>([newUnitSpec()]);
+   const [unitError, setUnitError] = useState('');
++  const [landlord, setLandlord] = useState<LandlordDraft>(emptyLandlord());
+   
+   // Image handling refs
+   const fileInputRef = useRef<HTMLInputElement>(null);
+@@ -280,6 +282,9 @@ const Properties: React.FC<PropertyListProps> = ({
+     const problem = validateUnitSpecs(unitSpecs);
+     setUnitError(problem || '');
+     if (problem) return;
++    if (accountType === 'agency' && (!landlord.name.trim() || !landlord.payout.accountNumber.trim())) {
++      setUnitError('Enter the landlord name and payout account to generate the management agreement.'); return;
++    }
+ 
+     try {
+       const propertyInput: PropertyInput = {
+@@ -299,9 +304,18 @@ const Properties: React.FC<PropertyListProps> = ({
+ 
+       // Pull any properties created elsewhere (e.g. Samuhia Desk) first, so the next local ID can't collide with one
+       await firebaseSyncService.pullBeforeCreate(currentUserId, 'properties');
+-      await database.createProperty(propertyInput);
++      const created = await database.createProperty(propertyInput);
++      if (accountType === 'agency' && created?.id != null) {
++        // Property is saved; landlord payout setup + agreement run on the server. A failure here never loses the property.
++        try {
++          await landlordApi.save(created.id, { propertyName: propertyInput.name, propertyAddress: propertyInput.address, officeId: propertyInput.officeId, brand: brandForAgreement(propertyInput.officeId), draft: { ...landlord, phone: formData.ownerPhone, commissionPct: landlord.commissionPct || formData.agentCommissionRate } });
++        } catch (err) {
++          window.alert(`Property saved, but landlord setup failed: ${(err as Error).message}. Open the property > Landlord to retry.`);
++        }
++      }
+       await loadProperties();
+       setShowAddModal(false);
++      setLandlord(emptyLandlord());
+       console.log('Property created successfully', propertyInput);
+       resetForm();
+     } catch (error) {
+@@ -837,6 +851,8 @@ const Properties: React.FC<PropertyListProps> = ({
+         title="Add New Property"
+         offices={officeChoices}
+         defaultOfficeId={headerOfficeId}
++        landlord={accountType === 'agency' ? landlord : undefined}
++        setLandlord={setLandlord}
+         onSubmit={handleAddProperty}
+         formData={formData}
+         setFormData={setFormData}
+diff --git a/src/pages/properties/PropertyModal.tsx b/src/pages/properties/PropertyModal.tsx
+index f0e7502..494ef54 100644
+--- a/src/pages/properties/PropertyModal.tsx
++++ b/src/pages/properties/PropertyModal.tsx
+@@ -1,6 +1,8 @@
+ import React, { memo } from 'react';
+ import { X, ImageIcon } from 'lucide-react';
+ import UnitsBuilder from './UnitsBuilder';
++import LandlordForm from '../../components/landlord/LandlordForm';
++import type { LandlordDraft } from '../../services/landlord/landlordApi';
+ import type { UnitSpec } from '../../services/database/Units';
+ 
+ interface PropertyFormData {
+@@ -41,6 +43,9 @@ interface PropertyModalProps {
+   offices?: { id: string; name: string }[];
+   /** Office preselected in the picker (the header office switcher's choice). */
+   defaultOfficeId?: string;
++  /** Agency accounts: landlord details + payout + agreement terms, collected when the property is added. */
++  landlord?: LandlordDraft;
++  setLandlord?: (v: LandlordDraft) => void;
+ }
+ 
+ const PropertyModal: React.FC<PropertyModalProps> = memo(({
+@@ -62,6 +67,8 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
+   setUnitSpecs,
+   unitError,
+   isEdit,
++  landlord,
++  setLandlord,
+   offices,
+   defaultOfficeId
+ }) => {
+@@ -151,6 +158,14 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
+             )}
+           </div>
+ 
++          {landlord && setLandlord && !isEdit && (
++            <div className="border border-line rounded-2xl p-4">
++              <div className="font-medium text-ink mb-1">Landlord &amp; management agreement</div>
++              <p className="text-xs text-ink-subtle mb-3">Landlord phone above is used for alerts. A legal agreement is generated and sent to the landlord when you save.</p>
++              <LandlordForm value={landlord} onChange={setLandlord} hidePhone />
++            </div>
++          )}
++
+           {/* Address */}
+           <div>
+             <label className="block text-sm font-medium text-ink-soft mb-2">
+diff --git a/src/services/landlord/landlordApi.ts b/src/services/landlord/landlordApi.ts
+new file mode 100644
+index 0000000..8f65547
+--- /dev/null
++++ b/src/services/landlord/landlordApi.ts
+@@ -0,0 +1,53 @@
++// Thin client for the pmsLandlord callable (PAY functions): landlord details, payout setup, management agreement, deductions.
++import { callable } from '../multiuser/firebase';
++import { resolveBrand } from '../settings/BrandingSettings';
++
++/** Agency header for the agreement PDF: white-label profile when the plan allows it, else the agency name. The SAMUHIA footer is added server-side. */
++export function brandForAgreement(officeId?: string): Record<string, unknown> {
++  let user: { tier?: string; name?: string } | null = null;
++  try { user = JSON.parse(localStorage.getItem('currentUser') || 'null'); } catch { /* none */ }
++  const b = resolveBrand(user, officeId, null);
++  return { displayName: b.whiteLabel ? b.displayName : (b.partyName || b.displayName), address: b.address, phone: b.phone, email: b.email, accent: b.accent, logo: b.logo };
++}
++
++export interface LandlordPayout { channel: 'mpesa' | 'bank'; accountNumber: string; bankCode?: string; bankName?: string; accountName?: string }
++export interface LandlordDraft {
++  name: string; phone: string; email: string; idNo: string; kraPin: string; address: string; payout: LandlordPayout;
++  mode: 'direct' | 'legacy'; commissionPct: number; termMonths: number; noticeDays: number;
++  collectByDay: number; settleKind: 'within' | 'on'; settleWithinDays: number; settleOnDay: number;
++  notifyPhones: string; extraTerms: string; deductions: { label: string; amount: number }[];
++}
++export const emptyLandlord = (commissionPct = 10): LandlordDraft => ({
++  name: '', phone: '', email: '', idNo: '', kraPin: '', address: '', payout: { channel: 'mpesa', accountNumber: '' },
++  mode: 'direct', commissionPct, termMonths: 12, noticeDays: 60, collectByDay: 5, settleKind: 'within', settleWithinDays: 3, settleOnDay: 10,
++  notifyPhones: '', extraTerms: '', deductions: [],
++});
++export interface Deduction { id: string; label: string; totalMinor: number; remainingMinor: number; status: 'open' | 'cleared' | 'cancelled'; createdAt: string }
++export interface LandlordRecord {
++  propertyId: string; propertyName: string; mode: 'direct' | 'legacy'; commissionPct: number; landlord: { name: string; phone: string; email?: string; idNo?: string; kraPin?: string; address?: string };
++  payout: { channel: string; label: string; accountNumber: string; accountName?: string }; settlement: { collectByDay: number; settleWithinDays?: number; settleOnDay?: number };
++  deductions: Deduction[]; link: string | null; version: number; status: string; startDate: string; termMonths: number; noticeDays: number; notifyPhones: string[];
++}
++const fn = callable<Record<string, unknown>, unknown>('pmsLandlord');
++const run = async <T,>(data: Record<string, unknown>): Promise<T> => (await fn(data)).data as T;
++
++export const landlordApi = {
++  list: () => run<{ landlords: LandlordRecord[] }>({ op: 'list' }).then((r) => r.landlords),
++  get: (propertyId: string | number) => run<{ landlord: LandlordRecord }>({ op: 'get', propertyId: String(propertyId) }).then((r) => r.landlord),
++  /** Saves details, sets up Paystack payout and (re)generates + sends the agreement. */
++  save: (propertyId: string | number, p: { propertyName: string; propertyAddress?: string; officeId?: string; draft: LandlordDraft; brand?: Record<string, unknown> }) => {
++    const d = p.draft;
++    return run<{ landlord: LandlordRecord; link: string }>({
++      op: 'save', propertyId: String(propertyId), propertyName: p.propertyName, propertyAddress: p.propertyAddress, officeId: p.officeId, brand: p.brand,
++      landlord: { name: d.name, phone: d.phone, email: d.email, idNo: d.idNo, kraPin: d.kraPin, address: d.address, payout: { ...d.payout, accountName: d.payout.accountName || d.name } },
++      mode: d.mode, commissionPct: d.commissionPct, termMonths: d.termMonths, noticeDays: d.noticeDays,
++      settlement: { collectByDay: d.collectByDay, ...(d.settleKind === 'on' ? { settleOnDay: d.settleOnDay } : { settleWithinDays: d.settleWithinDays }) },
++      notifyPhones: d.notifyPhones.split(/[,\s]+/).filter(Boolean), extraTerms: d.extraTerms,
++      deductions: d.deductions.filter((x) => x.label.trim() && x.amount > 0),
++    });
++  },
++  addDeduction: (propertyId: string | number, label: string, amount: number) => run<{ id: string }>({ op: 'addDeduction', propertyId: String(propertyId), label, amount }),
++  cancelDeduction: (propertyId: string | number, id: string) => run<{ ok: true }>({ op: 'cancelDeduction', propertyId: String(propertyId), id }),
++  owed: (propertyId: string | number) => run<{ owedMinor: number; count: number }>({ op: 'owed', propertyId: String(propertyId) }),
++  payout: (propertyId: string | number) => run<{ result: { paidMinor: number; count: number } }>({ op: 'payout', propertyId: String(propertyId) }).then((r) => r.result),
++};
+diff --git a/src/services/lease/defaultClauses.ts b/src/services/lease/defaultClauses.ts
+index 0ebe77a..b263cc4 100644
+--- a/src/services/lease/defaultClauses.ts
++++ b/src/services/lease/defaultClauses.ts
+@@ -4,19 +4,28 @@ export interface Clause { id: string; title: string; text: string; enabled: bool
+ export const PLACEHOLDERS = ['landlordName', 'tenantName', 'tenantIdNo', 'propertyName', 'unitNumber', 'premises', 'startDate', 'endDate', 'rent', 'deposit', 'dueDay', 'noticeDays'] as const;
+ 
+ export const DEFAULT_CLAUSES: Clause[] = [
+-  { id: 'term', title: 'Term', enabled: true, text: 'The tenancy begins on {{startDate}} and ends on {{endDate}}, unless renewed or ended earlier in line with this agreement.' },
+-  { id: 'rent', title: 'Rent', enabled: true, text: 'The Tenant shall pay rent of KES {{rent}} per month, in advance, on or before day {{dueDay}} of each month, through the payment channels given by the Landlord.' },
+-  { id: 'deposit', title: 'Security deposit', enabled: true, text: 'The Tenant has paid or shall pay a refundable security deposit of KES {{deposit}}. It is not to be used as rent. It is refunded within 30 days after the Tenant vacates, less lawful deductions for unpaid rent, utilities and damage beyond fair wear and tear.' },
+-  { id: 'utilities', title: 'Utilities and service charges', enabled: true, text: 'Unless stated otherwise in writing, the Tenant pays for electricity, water, garbage collection, security and any other service consumed or billed for the unit.' },
+-  { id: 'use', title: 'Use of the premises', enabled: true, text: 'The premises shall be used for residential purposes only by the Tenant and their immediate household, and not for any illegal activity or any activity that disturbs neighbours.' },
+-  { id: 'repairs', title: 'Repairs and maintenance', enabled: true, text: 'The Tenant keeps the premises clean and in good condition and reports defects promptly. The Landlord is responsible for structural repairs and for fixtures and fittings in working order at move-in. The Tenant pays for damage caused by their negligence or misuse.' },
+-  { id: 'alterations', title: 'Alterations', enabled: true, text: 'The Tenant shall not make alterations, additions or repainting without the Landlord\'s written consent.' },
+-  { id: 'subletting', title: 'Subletting and assignment', enabled: true, text: 'The Tenant shall not sublet, share for payment, or assign the premises or any part of it without the Landlord\'s written consent.' },
+-  { id: 'entry', title: 'Landlord\'s entry', enabled: true, text: 'The Landlord or their agent may enter the premises at reasonable times, with reasonable notice, to inspect, repair or show the premises, and at any time in an emergency.' },
+-  { id: 'late', title: 'Late payment and default', enabled: true, text: 'If rent is not paid by its due date the Landlord may issue a written notice to remedy. Continued default allows the Landlord to end the tenancy in line with the law.' },
+-  { id: 'renewal', title: 'Renewal and extension', enabled: true, text: 'The Tenant may request a renewal or extension through the Plot Yangu / PAY tenant portal before the end date. The request takes effect only when approved by the Landlord or their agent, who will confirm the new terms in writing.' },
+-  { id: 'termination', title: 'Termination and notice', enabled: true, text: 'Either party may end this tenancy by giving {{noticeDays}} days\' written notice. The Tenant shall hand over the premises clean and in the same condition as at move-in, fair wear and tear excepted, and return all keys.' },
+-  { id: 'law', title: 'Governing law', enabled: true, text: 'This agreement is governed by the laws of Kenya. Disputes shall first be discussed in good faith and, if unresolved, be referred to the competent tribunal or court.' },
++  { id: 'term', title: 'Term', enabled: true, text: 'The tenancy begins on {{startDate}} and ends on {{endDate}}, unless renewed or ended earlier in line with this agreement. If the Tenant stays on after {{endDate}} with the Landlord\'s consent and without a new agreement, the tenancy continues month to month on the same terms.' },
++  { id: 'rent', title: 'Rent', enabled: true, text: 'The Tenant shall pay rent of KES {{rent}} per month, in advance, on or before day {{dueDay}} of each month, through the payment channels given by the Landlord or their agent (Plot Yangu / PAY or other approved channel). Cash or payment to a personal account is at the Tenant\'s own risk and is not a valid payment unless the Landlord or agent confirms it in writing. Rent is due in full whether or not the Tenant occupies the premises, and may not be withheld or set off against any claim.' },
++  { id: 'late', title: 'Late payment and penalties', enabled: true, text: 'Rent paid after day {{dueDay}} plus five (5) grace days attracts a late fee of five percent (5%) of the unpaid rent, charged once per month of delay. Any payment is applied first to arrears and fees, then to current rent. A bounced or reversed payment is treated as unpaid and the Tenant bears the cost of reversal.' },
++  { id: 'deposit', title: 'Security deposit', enabled: true, text: 'The Tenant has paid or shall pay a refundable security deposit of KES {{deposit}}. It is held for the Tenant as security, is not rent, and may not be used by the Tenant as rent or for the last month. The Landlord or agent shall not use it for any other purpose.' },
++  { id: 'deposit-refund', title: 'Refund of deposit on vacating', enabled: true, text: 'Within seven (7) days after the Tenant vacates and returns all keys, the Landlord or agent shall inspect the premises with the Tenant (or the Tenant\'s representative). Within fourteen (14) days after vacating, the deposit shall be refunded to the Tenant\'s account or phone number, with an itemised written statement and evidence of any deduction. Only unpaid rent, utilities, agreed charges and damage beyond fair wear and tear may be deducted. A deposit that is not refunded or accounted for within fourteen (14) days is not to be retained: the undisputed balance is payable immediately and bears interest at one percent (1%) per month until paid.' },
++  { id: 'utilities', title: 'Utilities and service charges', enabled: true, text: 'Unless stated otherwise in writing, the Tenant pays for electricity, water, garbage collection, security, internet and any other service consumed or billed for the unit, on or before the due date, and shall clear all accounts before vacating. Service charges set for the building are payable with the rent.' },
++  { id: 'use', title: 'Use of the premises', enabled: true, text: 'The premises are let for residential use only, as the Tenant\'s home. They shall not be used for any business, shop, workshop, school, storage for trade or any commercial purpose, and (where the Schedule states the unit is commercial) shall not be used as a residence. Mixed use is not allowed. The premises shall not be used for any illegal activity or any activity that endangers safety or disturbs neighbours.' },
++  { id: 'occupants', title: 'Occupants and guests', enabled: true, text: 'No more than two (2) adults may live in each bedroom (children under 18 are not counted) unless the Landlord agrees in writing. A guest may stay for up to fourteen (14) consecutive days and thirty (30) days in total in any twelve months. A guest who stays longer, or anyone who receives mail at the premises or contributes to rent, is treated as an occupant and must be approved by the Landlord in writing and registered with the agent. The Tenant is responsible for the conduct of all occupants and guests.' },
++  { id: 'subletting', title: 'Subletting and assignment', enabled: true, text: 'The Tenant shall not sublet, share for payment, lend, list on short-stay platforms, or assign the premises or any part of it, or give up possession to any person, without the Landlord\'s written consent. Any such act is a breach that allows the Landlord to end the tenancy immediately by notice, and all money received from the sub-occupant is payable to the Landlord.' },
++  { id: 'noise', title: 'Noise and conduct', enabled: true, text: 'The Tenant, occupants and guests shall not cause noise or nuisance that disturbs others. Quiet hours are 10:00 pm to 6:00 am daily. The Tenant shall follow the house rules for the building (parking, laundry, waste, common areas, pets and security), which the Landlord may reasonably update with seven (7) days\' notice. Pets are allowed only with written consent.' },
++  { id: 'repairs', title: 'Repairs and maintenance', enabled: true, text: 'The Tenant keeps the premises clean and in good condition and reports defects within two (2) days. The Landlord is responsible for structural repairs and for fixtures and fittings in working order at move-in, and shall act on reported defects within a reasonable time. The Tenant pays for damage caused by the Tenant, occupants or guests, whether by negligence or misuse, within fourteen (14) days of the invoice or it may be recovered from the deposit or as rent arrears.' },
++  { id: 'damage', title: 'Damage to property', enabled: true, text: 'The Tenant shall return the premises in the condition recorded at move-in (the move-in inventory), fair wear and tear excepted. For any damage, loss or missing item, the Tenant shall pay the repair or replacement cost at the actual price charged by a competent repairer, with receipts provided on request. Deliberate or serious damage is a breach that allows termination for cause.' },
++  { id: 'alterations', title: 'Alterations', enabled: true, text: 'The Tenant shall not make alterations, additions, drilling beyond light fixings, repainting, change of locks or installation of fixed equipment without the Landlord\'s written consent. Unapproved changes shall be reversed at the Tenant\'s cost at or before vacating.' },
++  { id: 'entry', title: 'Landlord\'s entry', enabled: true, text: 'The Landlord or their agent may enter the premises at reasonable times, with at least twenty-four (24) hours\' notice, to inspect, repair or show the premises, and at any time in an emergency. The Tenant shall allow viewings by prospective tenants in the last thirty (30) days of the tenancy.' },
++  { id: 'default', title: 'Default, closure and recovery', enabled: true, text: 'If rent or any other sum is unpaid for seven (7) days after its due date, the Landlord may give written notice to remedy within seven (7) days. If the Tenant does not remedy it, the Landlord may end the tenancy by notice and recover possession and all arrears through the lawful process, including a licensed auctioneer or the court where the law requires. The Landlord shall not lock out the Tenant, remove belongings or cut off utilities except as the law allows. Unpaid dues continue to accrue until the Tenant vacates and are recoverable in addition to the deposit, with the cost of recovery.' },
++  { id: 'renewal', title: 'Renewal and extension', enabled: true, text: 'The Tenant may request a renewal or extension through the Plot Yangu / PAY tenant portal before the end date. The request takes effect only when approved by the Landlord or their agent, who will confirm the new terms in writing. Rent may be reviewed on renewal with at least sixty (60) days\' notice.' },
++  { id: 'termination', title: 'Termination and notice', enabled: true, text: 'Either party may end this tenancy by giving {{noticeDays}} days\' written notice, without giving a reason, expiring on the last day of a rent month. The Tenant remains liable for rent until the notice expires and shall not treat the deposit as rent. Notice given by the Tenant through the PAY portal is valid written notice.' },
++  { id: 'termination-cause', title: 'Termination for cause', enabled: true, text: 'The Landlord may end the tenancy sooner by written notice if the Tenant: fails to remedy non-payment as stated above; sublets without consent; uses the premises for an unlawful or commercial purpose; causes serious damage; is seriously or repeatedly a nuisance; or breaches this agreement and does not remedy it within seven (7) days of notice. The Tenant may end the tenancy sooner by written notice if the Landlord seriously breaches it (for example, unsafe conditions not repaired after fourteen (14) days of notice).' },
++  { id: 'vacating', title: 'Vacating and handover', enabled: true, text: 'On or before the last day of the tenancy the Tenant shall vacate, remove all belongings, clean the premises, pay all rent and utilities, and return all keys and access devices. The Tenant shall attend the exit inspection. Belongings left more than seven (7) days after the tenancy ends may be removed and stored at the Tenant\'s risk and cost, in line with the law. Holding over after the tenancy ends is charged at one hundred and fifty percent (150%) of the daily rent.' },
++  { id: 'insurance', title: 'Insurance and risk', enabled: true, text: 'The Landlord insures the building. The Tenant is responsible for insuring their own belongings and the Landlord is not liable for loss of or damage to them, except caused by the Landlord\'s negligence.' },
++  { id: 'notices', title: 'Notices', enabled: true, text: 'Notices may be given in writing, by SMS or email, or through the Plot Yangu / PAY portal, to the contacts recorded for each party, and are treated as received twenty-four (24) hours after they are sent.' },
++  { id: 'law', title: 'Governing law and disputes', enabled: true, text: 'This agreement is governed by the laws of Kenya. Disputes shall first be discussed in good faith for fourteen (14) days and, if unresolved, be referred to the competent tribunal or court.' },
+ ];
+ 
+ /** Always part of every lease: cannot be edited, disabled or removed (the editor shows it read-only and the PDF adds it itself, so a saved lease cannot drop it). */
