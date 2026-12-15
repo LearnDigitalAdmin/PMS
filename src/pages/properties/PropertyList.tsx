@@ -49,6 +49,7 @@ interface PropertyFormData {
   companyId?: number;
   billingMode: 'rent_only' | 'full';
   ownerPhone: string;
+  ownerEmail: string;
   officeId?: string;
 }
 
@@ -91,7 +92,8 @@ const Properties: React.FC<PropertyListProps> = ({
     image: '',
     companyId: undefined,
     billingMode: 'full',
-    ownerPhone: ''
+    ownerPhone: '',
+    ownerEmail: ''
   });
   const [formErrors, setFormErrors] = useState<Partial<PropertyFormData>>({});
   const [unitSpecs, setUnitSpecs] = useState<UnitSpec[]>([newUnitSpec()]);
@@ -212,7 +214,8 @@ const Properties: React.FC<PropertyListProps> = ({
       image: '',
       companyId: undefined,
       billingMode: 'full',
-      ownerPhone: ''
+      ownerPhone: '',
+      ownerEmail: ''
     });
     setFormErrors({});
     setUnitSpecs([newUnitSpec()]);
@@ -230,9 +233,15 @@ const Properties: React.FC<PropertyListProps> = ({
       errors.name = 'Property name is required';
     }
 
-    const ownerCheck = checkSafaricomPhone(formData.ownerPhone);
-    if (!ownerCheck.ok) {
-      errors.ownerPhone = ownerCheck.message;
+    const ownerEmailOk = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(formData.ownerEmail.trim());
+    if (formData.ownerEmail.trim() && !ownerEmailOk) {
+      errors.ownerEmail = 'Enter a valid email address.';
+    }
+    if (formData.ownerPhone.trim() || !ownerEmailOk) {
+      const ownerCheck = checkSafaricomPhone(formData.ownerPhone);
+      if (!ownerCheck.ok) {
+        errors.ownerPhone = formData.ownerPhone.trim() ? ownerCheck.message : 'Enter the owner\'s Safaricom number or an email address.';
+      }
     }
     
     if (formData.agentCommissionRate < 0 || formData.agentCommissionRate > 50) {
@@ -302,6 +311,7 @@ const Properties: React.FC<PropertyListProps> = ({
         units: unitSpecs,
         billingMode: formData.billingMode,
         ownerPhone: formData.ownerPhone,
+        ownerEmail: formData.ownerEmail.trim(),
         officeId: formData.officeId ?? headerOfficeId ?? undefined
       };
 
@@ -345,7 +355,8 @@ const Properties: React.FC<PropertyListProps> = ({
         agentCommissionRate: formData.agentCommissionRate,
         maxUnits: formData.maxUnits,
         billingMode: formData.billingMode,
-        ownerPhone: formData.ownerPhone
+        ownerPhone: formData.ownerPhone,
+        ownerEmail: formData.ownerEmail.trim()
       });
       if (extraUnits.length) {
         await database.createUnitsFromSpecs(selectedProperty.id, extraUnits);
@@ -386,7 +397,8 @@ const Properties: React.FC<PropertyListProps> = ({
       image: property.image || '',
       companyId: property.companyId,
       billingMode: property.billingMode || 'full',
-      ownerPhone: property.ownerPhone || ''
+      ownerPhone: property.ownerPhone || '',
+      ownerEmail: property.ownerEmail || ''
     });
     setUnitSpecs([newUnitSpec()]);
     setUnitError('');

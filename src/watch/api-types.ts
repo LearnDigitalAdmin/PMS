@@ -9,6 +9,9 @@ export interface WatchApi {
     onChange(cb: (s: AuthState) => void): () => void;
     sendOtp(phoneE164: string): Promise<{ expiresInSec: number; resendInSec: number }>;
     verifyOtp(phoneE164: string, code: string): Promise<void>;
+    /** Email sign-in for landlords without a Kenyan number. The session then carries `otp_email`. */
+    sendEmailOtp(email: string): Promise<{ expiresInSec: number; resendInSec: number }>;
+    verifyEmailOtp(email: string, code: string): Promise<void>;
     signOut(): Promise<void>;
   };
   lookupProperty(ownerId: string): Promise<LookupResult>;

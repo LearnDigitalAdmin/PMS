@@ -64,7 +64,7 @@ export default function Settings({ data, onAdd }: { data: SnapshotState; onAdd: 
       ) : null}
 
       <Card>
-        {auth.status === 'signedIn' ? <p className="mb-3 text-sm text-ink-muted">{t('set.signedInAs', { phone: auth.phone })}</p> : null}
+        {auth.status === 'signedIn' ? <p className="mb-3 text-sm text-ink-muted">{t('set.signedInAs', { phone: auth.phone || auth.email || '' })}</p> : null}
         <Button variant="secondary" onClick={() => void signOut()} className="w-full"><LogOut className="h-4 w-4" aria-hidden="true" />{t('set.signOut')}</Button>
       </Card>
 

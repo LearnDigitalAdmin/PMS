@@ -247,6 +247,7 @@ export class Tables {
         is_restricted INTEGER DEFAULT 0,
         owner_id TEXT,
         owner_phone TEXT,
+        owner_email TEXT,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -815,6 +816,8 @@ export class Tables {
         // Owner identity: PYP-NNNN id (allocated server-side when the property first syncs) and the owner's Safaricom number
         { query: `ALTER TABLE properties ADD COLUMN owner_id TEXT`, column: 'owner_id' },
         { query: `ALTER TABLE properties ADD COLUMN owner_phone TEXT`, column: 'owner_phone' },
+        // Owner email: Landlord Watch codes and email sign-in unlock for owners without a Kenyan number
+        { query: `ALTER TABLE properties ADD COLUMN owner_email TEXT`, column: 'owner_email' },
         { query: `ALTER TABLE tenants ADD COLUMN is_restricted INTEGER DEFAULT 0`, column: 'is_restricted' },
         // Units: price, deposit, type, size, condition and availability live on the unit; a tenant points at one.
         { query: `ALTER TABLE tenants ADD COLUMN unit_id INTEGER`, column: 'unit_id' },

@@ -259,6 +259,7 @@ type Req = TranscriptRequest & { _readyAt?: number; _payAt?: number; _free?: boo
 interface OtpState { sentAt: number; attempts: number; code: string }
 const state = {
   phone: null as string | null,
+  email: null as string | null,
   authListeners: new Set<(s: AuthState) => void>(),
   connections: new Map<string, Connection>(),
   unlocks: new Map<string, number>(),            // owner phone -> until (ms)
@@ -286,13 +287,13 @@ function restore() {
 restore();
 
 export function resetMock(): void {
-  state.phone = null; state.connections.clear(); state.unlocks.clear(); state.loginOtp.clear(); state.unlockOtp.clear();
+  state.phone = null; state.email = null; state.connections.clear(); state.unlocks.clear(); state.loginOtp.clear(); state.unlockOtp.clear();
   state.tOtp.clear(); state.requests.clear(); state.freeUsed.clear(); state.lookups = []; state.seq = 1;
   try { localStorage.removeItem(LS_PHONE); localStorage.removeItem(LS_CONN); } catch { /* ignore */ }
 }
 
 const notify = () => { const s = authState(); state.authListeners.forEach((f) => f(s)); };
-const authState = (): AuthState => (state.phone ? { status: 'signedIn', phone: state.phone } : { status: 'signedOut' });
+const authState = (): AuthState => (state.phone ? { status: 'signedIn', phone: state.phone } : state.email ? { status: 'signedIn', phone: '', email: state.email } : { status: 'signedOut' });
 const iso = (ms: number) => new Date(ms).toISOString();
 const now = () => mockConfig.now();
 
@@ -392,8 +393,25 @@ export function createMockApi(): WatchApi {
         try { localStorage.setItem(LS_PHONE, phone); } catch { /* ignore */ }
         notify();
       },
+      async sendEmailOtp(email) {
+        await lat();
+        if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) throw new SignInError('invalid_number');
+        try { return otpSend(state.loginOtp, email.toLowerCase()); }
+        catch (e) { if (e instanceof LwError) throw new SignInError('cooldown', e.retryAfterSec); throw e; }
+      },
+      async verifyEmailOtp(email, code) {
+        await lat();
+        const k = email.toLowerCase();
+        const o = state.loginOtp.get(k);
+        if (!o) throw new SignInError('no_code');
+        if (now() - o.sentAt > 300_000) { state.loginOtp.delete(k); throw new SignInError('expired'); }
+        if (code !== MOCK_CODE) { o.attempts++; throw new SignInError('wrong_code'); }
+        state.loginOtp.delete(k);
+        state.email = k;
+        notify();
+      },
       async signOut() {
-        state.phone = null; state.connections.clear();
+        state.phone = null; state.email = null; state.connections.clear();
         try { localStorage.removeItem(LS_PHONE); localStorage.removeItem(LS_CONN); } catch { /* ignore */ }
         notify();
       },

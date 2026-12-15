@@ -15,6 +15,7 @@ interface PropertyFormData {
   companyId?: number;
   billingMode: 'rent_only' | 'full';
   ownerPhone: string;
+  ownerEmail: string;
   officeId?: string;
 }
 
@@ -139,7 +140,7 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
           {/* Owner phone (required) */}
           <div>
             <label className="block text-sm font-medium text-ink-soft mb-2">
-              Owner Phone (Safaricom) *
+              Owner Phone (Safaricom)
             </label>
             <input
               type="tel"
@@ -155,6 +156,21 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
             {formErrors.ownerPhone && (
               <p className="text-red-500 text-sm mt-1">{formErrors.ownerPhone}</p>
             )}
+            <label className="block text-sm font-medium text-ink-soft mb-2 mt-4">Owner Email</label>
+            <input
+              type="email"
+              inputMode="email"
+              value={formData.ownerEmail}
+              onChange={(e) => handleInputChange('ownerEmail', e.target.value)}
+              className={`w-full px-4 py-3 border rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all ${
+                formErrors.ownerEmail ? 'border-red-500' : 'border-line'
+              }`}
+              placeholder="owner@example.com"
+              autoComplete="off"
+            />
+            {formErrors.ownerEmail
+              ? <p className="text-red-500 text-sm mt-1">{formErrors.ownerEmail}</p>
+              : <p className="text-ink-subtle text-xs mt-1">Phone or email is required. Landlord Watch codes go to the email first, and the owner can sign in with it.</p>}
             {ownerId && (
               <p className="text-ink-subtle text-xs mt-1">Owner ID: <span className="font-semibold text-ink-soft">{ownerId}</span></p>
             )}

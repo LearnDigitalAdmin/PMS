@@ -38,12 +38,13 @@ function createRealApi(): WatchApi {
         return onAuthStateChanged(auth, (user) => {
           const mine = ++seq;
           if (!user) { cb({ status: 'signedOut' }); return; }
-          // A Watch session is a phone session: the ID token carries `otp_phone` (contract section 3).
-          // A user signed in by e-mail for the normal PMS has no such claim and is not a Watch session.
+          // A Watch session is a phone session (`otp_phone`) or an email-code session (`otp_email`).
+          // A user signed in by e-mail+password for the normal PMS has neither claim and is not a Watch session.
           user.getIdTokenResult().then((t) => {
             if (mine !== seq) return;
             const phone = typeof t.claims.otp_phone === 'string' ? t.claims.otp_phone : null;
-            const s: AuthState = phone ? { status: 'signedIn', phone } : { status: 'signedOut' };
+            const email = typeof t.claims.otp_email === 'string' ? t.claims.otp_email : null;
+            const s: AuthState = phone ? { status: 'signedIn', phone } : email ? { status: 'signedIn', phone: '', email } : { status: 'signedOut' };
             cb(s);
           }).catch(() => { if (mine === seq) cb({ status: 'signedOut' }); });
         });
@@ -51,6 +52,11 @@ function createRealApi(): WatchApi {
       sendOtp: (phone) => callSignIn<{ phone: string }, { ok: true; expiresInSec: number; resendInSec: number }>('sendLoginOtp', { phone }),
       async verifyOtp(phone, code) {
         const { token } = await callSignIn<{ phone: string; code: string }, { token: string }>('verifyLoginOtp', { phone, code });
+        try { await signInWithCustomToken(auth, token); } catch (e) { throw toSignInError(e); }
+      },
+      sendEmailOtp: (email) => callSignIn<{ email: string }, { ok: true; expiresInSec: number; resendInSec: number }>('sendLoginEmailOtp', { email }),
+      async verifyEmailOtp(email, code) {
+        const { token } = await callSignIn<{ email: string; code: string }, { token: string }>('verifyLoginEmailOtp', { email, code });
         try { await signInWithCustomToken(auth, token); } catch (e) { throw toSignInError(e); }
       },
       async signOut() { await signOut(auth); },

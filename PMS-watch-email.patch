@@ -1,0 +1,606 @@
+diff --git a/src/pages/properties/PropertyList.tsx b/src/pages/properties/PropertyList.tsx
+index 31712a1..a8b9efe 100644
+--- a/src/pages/properties/PropertyList.tsx
++++ b/src/pages/properties/PropertyList.tsx
+@@ -49,6 +49,7 @@ interface PropertyFormData {
+   companyId?: number;
+   billingMode: 'rent_only' | 'full';
+   ownerPhone: string;
++  ownerEmail: string;
+   officeId?: string;
+ }
+ 
+@@ -91,7 +92,8 @@ const Properties: React.FC<PropertyListProps> = ({
+     image: '',
+     companyId: undefined,
+     billingMode: 'full',
+-    ownerPhone: ''
++    ownerPhone: '',
++    ownerEmail: ''
+   });
+   const [formErrors, setFormErrors] = useState<Partial<PropertyFormData>>({});
+   const [unitSpecs, setUnitSpecs] = useState<UnitSpec[]>([newUnitSpec()]);
+@@ -212,7 +214,8 @@ const Properties: React.FC<PropertyListProps> = ({
+       image: '',
+       companyId: undefined,
+       billingMode: 'full',
+-      ownerPhone: ''
++      ownerPhone: '',
++      ownerEmail: ''
+     });
+     setFormErrors({});
+     setUnitSpecs([newUnitSpec()]);
+@@ -230,9 +233,15 @@ const Properties: React.FC<PropertyListProps> = ({
+       errors.name = 'Property name is required';
+     }
+ 
+-    const ownerCheck = checkSafaricomPhone(formData.ownerPhone);
+-    if (!ownerCheck.ok) {
+-      errors.ownerPhone = ownerCheck.message;
++    const ownerEmailOk = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(formData.ownerEmail.trim());
++    if (formData.ownerEmail.trim() && !ownerEmailOk) {
++      errors.ownerEmail = 'Enter a valid email address.';
++    }
++    if (formData.ownerPhone.trim() || !ownerEmailOk) {
++      const ownerCheck = checkSafaricomPhone(formData.ownerPhone);
++      if (!ownerCheck.ok) {
++        errors.ownerPhone = formData.ownerPhone.trim() ? ownerCheck.message : 'Enter the owner\'s Safaricom number or an email address.';
++      }
+     }
+     
+     if (formData.agentCommissionRate < 0 || formData.agentCommissionRate > 50) {
+@@ -302,6 +311,7 @@ const Properties: React.FC<PropertyListProps> = ({
+         units: unitSpecs,
+         billingMode: formData.billingMode,
+         ownerPhone: formData.ownerPhone,
++        ownerEmail: formData.ownerEmail.trim(),
+         officeId: formData.officeId ?? headerOfficeId ?? undefined
+       };
+ 
+@@ -345,7 +355,8 @@ const Properties: React.FC<PropertyListProps> = ({
+         agentCommissionRate: formData.agentCommissionRate,
+         maxUnits: formData.maxUnits,
+         billingMode: formData.billingMode,
+-        ownerPhone: formData.ownerPhone
++        ownerPhone: formData.ownerPhone,
++        ownerEmail: formData.ownerEmail.trim()
+       });
+       if (extraUnits.length) {
+         await database.createUnitsFromSpecs(selectedProperty.id, extraUnits);
+@@ -386,7 +397,8 @@ const Properties: React.FC<PropertyListProps> = ({
+       image: property.image || '',
+       companyId: property.companyId,
+       billingMode: property.billingMode || 'full',
+-      ownerPhone: property.ownerPhone || ''
++      ownerPhone: property.ownerPhone || '',
++      ownerEmail: property.ownerEmail || ''
+     });
+     setUnitSpecs([newUnitSpec()]);
+     setUnitError('');
+diff --git a/src/pages/properties/PropertyModal.tsx b/src/pages/properties/PropertyModal.tsx
+index 207043d..0aba5bc 100644
+--- a/src/pages/properties/PropertyModal.tsx
++++ b/src/pages/properties/PropertyModal.tsx
+@@ -15,6 +15,7 @@ interface PropertyFormData {
+   companyId?: number;
+   billingMode: 'rent_only' | 'full';
+   ownerPhone: string;
++  ownerEmail: string;
+   officeId?: string;
+ }
+ 
+@@ -139,7 +140,7 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
+           {/* Owner phone (required) */}
+           <div>
+             <label className="block text-sm font-medium text-ink-soft mb-2">
+-              Owner Phone (Safaricom) *
++              Owner Phone (Safaricom)
+             </label>
+             <input
+               type="tel"
+@@ -155,6 +156,21 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
+             {formErrors.ownerPhone && (
+               <p className="text-red-500 text-sm mt-1">{formErrors.ownerPhone}</p>
+             )}
++            <label className="block text-sm font-medium text-ink-soft mb-2 mt-4">Owner Email</label>
++            <input
++              type="email"
++              inputMode="email"
++              value={formData.ownerEmail}
++              onChange={(e) => handleInputChange('ownerEmail', e.target.value)}
++              className={`w-full px-4 py-3 border rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all ${
++                formErrors.ownerEmail ? 'border-red-500' : 'border-line'
++              }`}
++              placeholder="owner@example.com"
++              autoComplete="off"
++            />
++            {formErrors.ownerEmail
++              ? <p className="text-red-500 text-sm mt-1">{formErrors.ownerEmail}</p>
++              : <p className="text-ink-subtle text-xs mt-1">Phone or email is required. Landlord Watch codes go to the email first, and the owner can sign in with it.</p>}
+             {ownerId && (
+               <p className="text-ink-subtle text-xs mt-1">Owner ID: <span className="font-semibold text-ink-soft">{ownerId}</span></p>
+             )}
+diff --git a/src/services/database/Database.tsx b/src/services/database/Database.tsx
+index f9f6e0a..430ca40 100644
+--- a/src/services/database/Database.tsx
++++ b/src/services/database/Database.tsx
+@@ -71,6 +71,7 @@ export interface Property {
+   ownerId?: string | null;
+   /** The property owner's Safaricom number, stored as +2547XXXXXXXX. */
+   ownerPhone?: string | null;
++  ownerEmail?: string | null;
+   createdAt: string;
+   updatedAt: string;
+ }
+@@ -180,6 +181,8 @@ export interface PropertyInput {
+   isRestricted?: boolean; // Added for access control
+   /** Owner's Safaricom number. REQUIRED when creating a property; validated and stored as +2547XXXXXXXX. */
+   ownerPhone?: string;
++  /** Owner email (optional); a valid email lets the owner skip the Safaricom number. */
++  ownerEmail?: string;
+   /** Units to create with the property (required on create). maxUnits becomes the total count. */
+   units?: UnitSpec[];
+ }
+@@ -211,6 +214,7 @@ export interface PropertyWithUnits {
+   billingMode: 'rent_only' | 'full';
+   ownerId?: string | null;
+   ownerPhone?: string | null;
++  ownerEmail?: string | null;
+   createdAt: string;
+   updatedAt: string;
+   units: Unit[];
+@@ -2269,13 +2273,16 @@ async setPropertyOwnerId(id: number, ownerId: string): Promise<void> {
+ }
+ 
+ /** Apply owner fields that arrived from the cloud (sync only; the cloud copy was validated where it was written). */
+-async applyRemoteOwner(id: number, remote: { ownerId?: unknown; ownerPhone?: unknown }): Promise<void> {
++async applyRemoteOwner(id: number, remote: { ownerId?: unknown; ownerPhone?: unknown; ownerEmail?: unknown }): Promise<void> {
+   if (typeof remote.ownerId === 'string' && /^PYP-\d{4,}$/.test(remote.ownerId)) {
+     await this.setPropertyOwnerId(id, remote.ownerId);
+   }
+   if (typeof remote.ownerPhone === 'string' && remote.ownerPhone.trim()) {
+     await this.db!.run(`UPDATE properties SET owner_phone = ? WHERE id = ?`, [remote.ownerPhone.trim(), id]);
+   }
++  if (typeof remote.ownerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(remote.ownerEmail.trim())) {
++    await this.db!.run(`UPDATE properties SET owner_email = ? WHERE id = ?`, [remote.ownerEmail.trim().toLowerCase(), id]);
++  }
+ }
+ 
+ async updateProperty(id: number, property: Partial<PropertyInput>): Promise<void> {
+@@ -2320,13 +2327,24 @@ async updateProperty(id: number, property: Partial<PropertyInput>): Promise<void
+     fields.push('billing_mode = ?');
+     values.push(property.billingMode === 'rent_only' ? 'rent_only' : 'full');
+   }
++  const updEmail = property.ownerEmail !== undefined ? property.ownerEmail.trim().toLowerCase() : undefined;
++  if (updEmail !== undefined) {
++    if (updEmail && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(updEmail)) throw new Error('Owner email: enter a valid email address.');
++    fields.push('owner_email = ?');
++    values.push(updEmail || null);
++  }
+   if (property.ownerPhone !== undefined) {
+-    const ownerCheck = checkSafaricomPhone(property.ownerPhone);
+-    if (!ownerCheck.ok) {
+-      throw new Error(`Owner phone: ${ownerCheck.message}`);
++    if (!property.ownerPhone.trim() && updEmail) {
++      fields.push('owner_phone = ?');
++      values.push(null);   // email-only owner (e.g. abroad)
++    } else {
++      const ownerCheck = checkSafaricomPhone(property.ownerPhone);
++      if (!ownerCheck.ok) {
++        throw new Error(`Owner phone: ${ownerCheck.message}`);
++      }
++      fields.push('owner_phone = ?');
++      values.push(ownerCheck.e164);
+     }
+-    fields.push('owner_phone = ?');
+-    values.push(ownerCheck.e164);
+   }
+   
+   fields.push('updated_at = CURRENT_TIMESTAMP');
+@@ -2657,9 +2675,15 @@ async checkUserLimits(userId: number): Promise<{
+     if (!canCreate.allowed) {
+       throw new Error(canCreate.reason);
+     }
+-    const ownerCheck = checkSafaricomPhone(property.ownerPhone);
+-    if (!ownerCheck.ok) {
+-      throw new Error(`Owner phone: ${ownerCheck.message}`);
++    const newEmail = (property.ownerEmail ?? '').trim().toLowerCase();
++    if (newEmail && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(newEmail)) throw new Error('Owner email: enter a valid email address.');
++    let newOwnerPhone: string | null = null;
++    if (!((property.ownerPhone ?? '').trim() === '' && newEmail)) {
++      const ownerCheck = checkSafaricomPhone(property.ownerPhone);
++      if (!ownerCheck.ok) {
++        throw new Error(`Owner phone: ${ownerCheck.message}`);
++      }
++      newOwnerPhone = ownerCheck.e164;
+     }
+     // Units are chosen when the property is added; max_units is simply how many were chosen.
+     const unitSpecs = property.units || [];
+@@ -2671,8 +2695,8 @@ async checkUserLimits(userId: number): Promise<{
+     const newPropertyId = await this.generatePropertyId();
+ 
+     const query = `
+-      INSERT INTO properties (id, user_id, company_id, name, address, description, image, agent_commission_rate, max_units, billing_mode, owner_phone)
+-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++      INSERT INTO properties (id, user_id, company_id, name, address, description, image, agent_commission_rate, max_units, billing_mode, owner_phone, owner_email)
++      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     `;
+     
+     const result = await this.db!.run(query, [
+@@ -2686,7 +2710,8 @@ async checkUserLimits(userId: number): Promise<{
+       property.agentCommissionRate || 0,
+       totalUnits,
+       property.billingMode === 'rent_only' ? 'rent_only' : 'full',
+-      ownerCheck.e164
++      newOwnerPhone,
++      newEmail || null
+     ]);
+ 
+     await this.stampRow('properties', newPropertyId, undefined, property.officeId);
+@@ -3101,6 +3126,7 @@ async refreshCurrentUser(id: number): Promise<User | null> {
+       isRestricted: Boolean(row.is_restricted),
+       ownerId: row.owner_id || null,
+       ownerPhone: row.owner_phone || null,
++      ownerEmail: row.owner_email || null,
+       createdAt: row.created_at,
+       updatedAt: row.updated_at
+     };
+diff --git a/src/services/database/FirebaseSync.tsx b/src/services/database/FirebaseSync.tsx
+index 2ad3234..1233899 100644
+--- a/src/services/database/FirebaseSync.tsx
++++ b/src/services/database/FirebaseSync.tsx
+@@ -873,9 +873,9 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
+           INSERT INTO properties (
+             id, user_id, company_id, name, address, description, image,
+             agent_commission_rate, max_units, billing_mode, is_restricted,
+-            owner_id, owner_phone, created_at, updated_at
++            owner_id, owner_phone, owner_email, created_at, updated_at
+           )
+-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
++          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         `, [
+           data.localId,  // Use exact ID from Firebase
+           data.userId || userId,
+@@ -889,7 +889,8 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
+           data.billingMode === 'rent_only' ? 'rent_only' : 'full',
+           restrictedFlag,
+           typeof data.ownerId === 'string' && /^PYP-\d{4,}$/.test(data.ownerId) ? data.ownerId : null,
+-          typeof data.ownerPhone === 'string' && data.ownerPhone.trim() ? data.ownerPhone.trim() : null
++          typeof data.ownerPhone === 'string' && data.ownerPhone.trim() ? data.ownerPhone.trim() : null,
++          typeof data.ownerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(data.ownerEmail.trim()) ? data.ownerEmail.trim().toLowerCase() : null
+         ]);
+         
+         console.log(`✅ Created property ${data.localId} for user ${userId}`);
+@@ -908,7 +909,7 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
+       console.log(`✅ Updated property ${data.localId}`);
+     }
+     // The owner id is assigned once and never changes; the owner phone follows the cloud copy.
+-    if (local) await database.applyRemoteOwner(data.localId, { ownerId: data.ownerId, ownerPhone: data.ownerPhone });
++    if (local) await database.applyRemoteOwner(data.localId, { ownerId: data.ownerId, ownerPhone: data.ownerPhone, ownerEmail: data.ownerEmail });
+     return true;
+   } catch (error) {
+     console.error(`❌ Upsert property ${data.localId} failed:`, error);
+@@ -1403,7 +1404,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
+       const stamp = existing.exists() ? {} : await this.stampFields('properties', property.id);
+       const ownerId = await this.ensureOwnerId(userId, property, existing.exists() ? existing.data() : undefined);
+       // Never write a null owner field over one that already exists in the cloud.
+-      const { ownerId: _localOwnerId, ownerPhone, ...propertyFields } = property;
++      const { ownerId: _localOwnerId, ownerPhone, ownerEmail, ...propertyFields } = property;
+       void _localOwnerId;
+ 
+       batchManager.addOperation((batch) => {
+@@ -1413,6 +1414,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
+           ...stamp,
+           ...(ownerId ? { ownerId } : {}),
+           ...(ownerPhone ? { ownerPhone } : {}),
++          ...(ownerEmail ? { ownerEmail } : {}),
+           deleted: false,
+           userId,
+           localId: property.id,
+diff --git a/src/services/database/Tables.tsx b/src/services/database/Tables.tsx
+index cfcecee..43038f1 100644
+--- a/src/services/database/Tables.tsx
++++ b/src/services/database/Tables.tsx
+@@ -247,6 +247,7 @@ export class Tables {
+         is_restricted INTEGER DEFAULT 0,
+         owner_id TEXT,
+         owner_phone TEXT,
++        owner_email TEXT,
+         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+@@ -815,6 +816,8 @@ export class Tables {
+         // Owner identity: PYP-NNNN id (allocated server-side when the property first syncs) and the owner's Safaricom number
+         { query: `ALTER TABLE properties ADD COLUMN owner_id TEXT`, column: 'owner_id' },
+         { query: `ALTER TABLE properties ADD COLUMN owner_phone TEXT`, column: 'owner_phone' },
++        // Owner email: Landlord Watch codes and email sign-in unlock for owners without a Kenyan number
++        { query: `ALTER TABLE properties ADD COLUMN owner_email TEXT`, column: 'owner_email' },
+         { query: `ALTER TABLE tenants ADD COLUMN is_restricted INTEGER DEFAULT 0`, column: 'is_restricted' },
+         // Units: price, deposit, type, size, condition and availability live on the unit; a tenant points at one.
+         { query: `ALTER TABLE tenants ADD COLUMN unit_id INTEGER`, column: 'unit_id' },
+diff --git a/src/watch/WatchApp.tsx b/src/watch/WatchApp.tsx
+index e57c95e..daf96bb 100644
+--- a/src/watch/WatchApp.tsx
++++ b/src/watch/WatchApp.tsx
+@@ -73,8 +73,8 @@ export default function WatchApp() {
+   else if (view === 'overview') body = <Overview data={data} month={month} onMonth={setMonth} />;
+   else if (view === 'tenants') body = <Tenants data={data} />;
+   else if (view === 'money') body = <Money data={data} month={month} onMonth={setMonth} />;
+-  else if (view === 'reports' && active) body = <Reports key={active.ownerId} ownerId={active.ownerId} signedPhone={auth.status === 'signedIn' ? auth.phone : null} />;
+-  else if (view === 'transcripts' && active) body = <Transcripts key={active.ownerId} data={data} ownerId={active.ownerId} signedPhone={auth.status === 'signedIn' ? auth.phone : null} />;
++  else if (view === 'reports' && active) body = <Reports key={active.ownerId} ownerId={active.ownerId} signedPhone={auth.status === 'signedIn' ? auth.phone || null : null} />;
++  else if (view === 'transcripts' && active) body = <Transcripts key={active.ownerId} data={data} ownerId={active.ownerId} signedPhone={auth.status === 'signedIn' ? auth.phone || null : null} />;
+   else body = <Settings data={data} onAdd={() => setAdding(true)} />;
+   if (view === 'settings' && data.snapshot) body = <Settings data={data} onAdd={() => setAdding(true)} />;
+ 
+diff --git a/src/watch/api-types.ts b/src/watch/api-types.ts
+index 1d13745..bad09ab 100644
+--- a/src/watch/api-types.ts
++++ b/src/watch/api-types.ts
+@@ -9,6 +9,9 @@ export interface WatchApi {
+     onChange(cb: (s: AuthState) => void): () => void;
+     sendOtp(phoneE164: string): Promise<{ expiresInSec: number; resendInSec: number }>;
+     verifyOtp(phoneE164: string, code: string): Promise<void>;
++    /** Email sign-in for landlords without a Kenyan number. The session then carries `otp_email`. */
++    sendEmailOtp(email: string): Promise<{ expiresInSec: number; resendInSec: number }>;
++    verifyEmailOtp(email: string, code: string): Promise<void>;
+     signOut(): Promise<void>;
+   };
+   lookupProperty(ownerId: string): Promise<LookupResult>;
+diff --git a/src/watch/api.ts b/src/watch/api.ts
+index 8bef47e..d82ea23 100644
+--- a/src/watch/api.ts
++++ b/src/watch/api.ts
+@@ -38,12 +38,13 @@ function createRealApi(): WatchApi {
+         return onAuthStateChanged(auth, (user) => {
+           const mine = ++seq;
+           if (!user) { cb({ status: 'signedOut' }); return; }
+-          // A Watch session is a phone session: the ID token carries `otp_phone` (contract section 3).
+-          // A user signed in by e-mail for the normal PMS has no such claim and is not a Watch session.
++          // A Watch session is a phone session (`otp_phone`) or an email-code session (`otp_email`).
++          // A user signed in by e-mail+password for the normal PMS has neither claim and is not a Watch session.
+           user.getIdTokenResult().then((t) => {
+             if (mine !== seq) return;
+             const phone = typeof t.claims.otp_phone === 'string' ? t.claims.otp_phone : null;
+-            const s: AuthState = phone ? { status: 'signedIn', phone } : { status: 'signedOut' };
++            const email = typeof t.claims.otp_email === 'string' ? t.claims.otp_email : null;
++            const s: AuthState = phone ? { status: 'signedIn', phone } : email ? { status: 'signedIn', phone: '', email } : { status: 'signedOut' };
+             cb(s);
+           }).catch(() => { if (mine === seq) cb({ status: 'signedOut' }); });
+         });
+@@ -53,6 +54,11 @@ function createRealApi(): WatchApi {
+         const { token } = await callSignIn<{ phone: string; code: string }, { token: string }>('verifyLoginOtp', { phone, code });
+         try { await signInWithCustomToken(auth, token); } catch (e) { throw toSignInError(e); }
+       },
++      sendEmailOtp: (email) => callSignIn<{ email: string }, { ok: true; expiresInSec: number; resendInSec: number }>('sendLoginEmailOtp', { email }),
++      async verifyEmailOtp(email, code) {
++        const { token } = await callSignIn<{ email: string; code: string }, { token: string }>('verifyLoginEmailOtp', { email, code });
++        try { await signInWithCustomToken(auth, token); } catch (e) { throw toSignInError(e); }
++      },
+       async signOut() { await signOut(auth); },
+     },
+     lookupProperty: (ownerId) => call<{ ownerId: string; channel: 'pms' }, LookupResult>('lwLookupProperty', { ownerId, channel: 'pms' }),
+diff --git a/src/watch/i18n.ts b/src/watch/i18n.ts
+index 65e1224..aaa1143 100644
+--- a/src/watch/i18n.ts
++++ b/src/watch/i18n.ts
+@@ -32,6 +32,14 @@ const en = {
+   'auth.resend': 'Resend code',
+   'auth.resendIn': 'Resend code in {time}',
+   'auth.changeNumber': 'Use a different number',
++  'auth.email': 'Email address',
++  'auth.emailHint': 'The email your agent recorded for you, for example name@example.com',
++  'auth.useEmail': 'No Kenyan number? Use email instead',
++  'auth.usePhone': 'Use phone number instead',
++  'auth.codeSentEmail': 'We sent a 6-digit code to {phone}.',
++  'auth.changeEmail': 'Use a different email',
++  'auth.noGoogleEmail': 'The code is sent by email. No Google account is needed.',
++  'auth.err.invalid_email': 'Enter a valid email address, for example name@example.com.',
+   'auth.backToPms': 'Back to normal sign-in',
+   'auth.noGoogle': 'The code is sent by SMS. No Google account is needed.',
+   'auth.err.invalid_number': 'Enter a valid Safaricom number, for example 0712345678.',
+@@ -298,6 +306,14 @@ const sw: Record<Key, string> = {
+   'auth.resend': 'Tuma tena',
+   'auth.resendIn': 'Tuma tena baada ya {time}',
+   'auth.changeNumber': 'Tumia nambari nyingine',
++  'auth.email': 'Barua pepe',
++  'auth.emailHint': 'Barua pepe aliyoiweka wakala wako, kwa mfano jina@example.com',
++  'auth.useEmail': 'Huna nambari ya Kenya? Tumia barua pepe',
++  'auth.usePhone': 'Tumia nambari ya simu badala yake',
++  'auth.codeSentEmail': 'Tumetuma nambari ya tarakimu 6 kwa {phone}.',
++  'auth.changeEmail': 'Tumia barua pepe nyingine',
++  'auth.noGoogleEmail': 'Nambari inatumwa kwa barua pepe. Hauhitaji akaunti ya Google.',
++  'auth.err.invalid_email': 'Weka barua pepe sahihi, kwa mfano jina@example.com.',
+   'auth.backToPms': 'Rudi kwenye kuingia kwa kawaida',
+   'auth.noGoogle': 'Nambari inatumwa kwa SMS. Hauhitaji akaunti ya Google.',
+   'auth.err.invalid_number': 'Weka nambari sahihi ya Safaricom, kwa mfano 0712345678.',
+diff --git a/src/watch/mock.ts b/src/watch/mock.ts
+index b1b05ef..e0994b1 100644
+--- a/src/watch/mock.ts
++++ b/src/watch/mock.ts
+@@ -259,6 +259,7 @@ type Req = TranscriptRequest & { _readyAt?: number; _payAt?: number; _free?: boo
+ interface OtpState { sentAt: number; attempts: number; code: string }
+ const state = {
+   phone: null as string | null,
++  email: null as string | null,
+   authListeners: new Set<(s: AuthState) => void>(),
+   connections: new Map<string, Connection>(),
+   unlocks: new Map<string, number>(),            // owner phone -> until (ms)
+@@ -286,13 +287,13 @@ function restore() {
+ restore();
+ 
+ export function resetMock(): void {
+-  state.phone = null; state.connections.clear(); state.unlocks.clear(); state.loginOtp.clear(); state.unlockOtp.clear();
++  state.phone = null; state.email = null; state.connections.clear(); state.unlocks.clear(); state.loginOtp.clear(); state.unlockOtp.clear();
+   state.tOtp.clear(); state.requests.clear(); state.freeUsed.clear(); state.lookups = []; state.seq = 1;
+   try { localStorage.removeItem(LS_PHONE); localStorage.removeItem(LS_CONN); } catch { /* ignore */ }
+ }
+ 
+ const notify = () => { const s = authState(); state.authListeners.forEach((f) => f(s)); };
+-const authState = (): AuthState => (state.phone ? { status: 'signedIn', phone: state.phone } : { status: 'signedOut' });
++const authState = (): AuthState => (state.phone ? { status: 'signedIn', phone: state.phone } : state.email ? { status: 'signedIn', phone: '', email: state.email } : { status: 'signedOut' });
+ const iso = (ms: number) => new Date(ms).toISOString();
+ const now = () => mockConfig.now();
+ 
+@@ -392,8 +393,25 @@ export function createMockApi(): WatchApi {
+         try { localStorage.setItem(LS_PHONE, phone); } catch { /* ignore */ }
+         notify();
+       },
++      async sendEmailOtp(email) {
++        await lat();
++        if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) throw new SignInError('invalid_number');
++        try { return otpSend(state.loginOtp, email.toLowerCase()); }
++        catch (e) { if (e instanceof LwError) throw new SignInError('cooldown', e.retryAfterSec); throw e; }
++      },
++      async verifyEmailOtp(email, code) {
++        await lat();
++        const k = email.toLowerCase();
++        const o = state.loginOtp.get(k);
++        if (!o) throw new SignInError('no_code');
++        if (now() - o.sentAt > 300_000) { state.loginOtp.delete(k); throw new SignInError('expired'); }
++        if (code !== MOCK_CODE) { o.attempts++; throw new SignInError('wrong_code'); }
++        state.loginOtp.delete(k);
++        state.email = k;
++        notify();
++      },
+       async signOut() {
+-        state.phone = null; state.connections.clear();
++        state.phone = null; state.email = null; state.connections.clear();
+         try { localStorage.removeItem(LS_PHONE); localStorage.removeItem(LS_CONN); } catch { /* ignore */ }
+         notify();
+       },
+diff --git a/src/watch/screens/Settings.tsx b/src/watch/screens/Settings.tsx
+index 59044a4..124567a 100644
+--- a/src/watch/screens/Settings.tsx
++++ b/src/watch/screens/Settings.tsx
+@@ -64,7 +64,7 @@ export default function Settings({ data, onAdd }: { data: SnapshotState; onAdd:
+       ) : null}
+ 
+       <Card>
+-        {auth.status === 'signedIn' ? <p className="mb-3 text-sm text-ink-muted">{t('set.signedInAs', { phone: auth.phone })}</p> : null}
++        {auth.status === 'signedIn' ? <p className="mb-3 text-sm text-ink-muted">{t('set.signedInAs', { phone: auth.phone || auth.email || '' })}</p> : null}
+         <Button variant="secondary" onClick={() => void signOut()} className="w-full"><LogOut className="h-4 w-4" aria-hidden="true" />{t('set.signOut')}</Button>
+       </Card>
+ 
+diff --git a/src/watch/screens/WatchAuth.tsx b/src/watch/screens/WatchAuth.tsx
+index cc908ca..58ea06a 100644
+--- a/src/watch/screens/WatchAuth.tsx
++++ b/src/watch/screens/WatchAuth.tsx
+@@ -1,6 +1,6 @@
+ import { useState } from 'react';
+ import type { FormEvent } from 'react';
+-import { ArrowLeft, Eye, RefreshCw, Smartphone } from 'lucide-react';
++import { ArrowLeft, Eye, Mail, RefreshCw, Smartphone } from 'lucide-react';
+ import { api } from '../api.ts';
+ import { checkSafaricomPhone } from '../../utils/safaricom';
+ import { Button, InlineError } from '../components/ui.tsx';
+@@ -13,9 +13,10 @@ import { signInErrorKey } from '../i18n.ts';
+ import { leaveWatchMode } from '../session.ts';
+ import { toSignInError } from '../errors.ts';
+ 
+-/** Landlord Watch sign-in: Kenyan mobile number -> SMS code -> signInWithCustomToken (done inside api.auth.verifyOtp). */
++/** Landlord Watch sign-in: Kenyan mobile number -> SMS code, or email -> emailed code -> signInWithCustomToken (done inside api.auth.verify*). */
+ export default function WatchAuth() {
+   const { t } = useWatch();
++  const [mode, setMode] = useState<'phone' | 'email'>('phone');
+   const [step, setStep] = useState<'phone' | 'code'>('phone');
+   const [raw, setRaw] = useState('');
+   const [e164, setE164] = useState('');
+@@ -28,15 +29,23 @@ export default function WatchAuth() {
+   const sendCode = async (e?: FormEvent) => {
+     e?.preventDefault();
+     if (busy) return;
+-    const check = checkSafaricomPhone(step === 'phone' ? raw : e164);
+-    if (!check.ok) { setError(t('auth.err.invalid_number')); return; }
++    let id: string, shown: string;
++    if (mode === 'email') {
++      id = (step === 'phone' ? raw : e164).trim().toLowerCase();
++      if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(id)) { setError(t('auth.err.invalid_email')); return; }
++      shown = id;
++    } else {
++      const check = checkSafaricomPhone(step === 'phone' ? raw : e164);
++      if (!check.ok) { setError(t('auth.err.invalid_number')); return; }
++      id = check.e164; shown = check.local;
++    }
+     setBusy(true); setError(null);
+     try {
+-      const r = await api.auth.sendOtp(check.e164);
+-      setE164(check.e164); setLocal(check.local); setCode(''); setStep('code'); cd.start(r.resendInSec);
++      const r = mode === 'email' ? await api.auth.sendEmailOtp(id) : await api.auth.sendOtp(id);
++      setE164(id); setLocal(shown); setCode(''); setStep('code'); cd.start(r.resendInSec);
+     } catch (err) {
+       const se = toSignInError(err);
+-      if (se.kind === 'cooldown') { setE164(check.e164); setLocal(check.local); setStep('code'); cd.start(se.retryAfterSec ?? 60); }
++      if (se.kind === 'cooldown') { setE164(id); setLocal(shown); setStep('code'); cd.start(se.retryAfterSec ?? 60); }
+       setError(t(signInErrorKey(se.kind)));
+     } finally { setBusy(false); }
+   };
+@@ -45,7 +54,7 @@ export default function WatchAuth() {
+     e?.preventDefault();
+     if (busy || code.length !== 6) return;
+     setBusy(true); setError(null);
+-    try { await api.auth.verifyOtp(e164, code); }
++    try { await (mode === 'email' ? api.auth.verifyEmailOtp(e164, code) : api.auth.verifyOtp(e164, code)); }
+     catch (err) { setError(t(signInErrorKey(toSignInError(err).kind))); setCode(''); setBusy(false); }
+     // On success the auth listener moves the app on; nothing else to do here.
+   };
+@@ -67,23 +76,28 @@ export default function WatchAuth() {
+ 
+         {step === 'phone' ? (
+           <form onSubmit={sendCode} noValidate>
+-            <label htmlFor="lw-phone" className="mb-1 block text-sm font-medium text-ink-soft">{t('auth.phone')}</label>
++            <label htmlFor="lw-phone" className="mb-1 block text-sm font-medium text-ink-soft">{t(mode === 'email' ? 'auth.email' : 'auth.phone')}</label>
+             <div className="relative">
+-              <Smartphone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" aria-hidden="true" />
+-              <input id="lw-phone" type="tel" inputMode="tel" autoComplete="tel" autoFocus value={raw}
++              {mode === 'email'
++                ? <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" aria-hidden="true" />
++                : <Smartphone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" aria-hidden="true" />}
++              <input id="lw-phone" type={mode === 'email' ? 'email' : 'tel'} inputMode={mode === 'email' ? 'email' : 'tel'} autoComplete={mode === 'email' ? 'email' : 'tel'} autoFocus value={raw}
+                 onChange={(e) => { setRaw(e.target.value); setError(null); }}
+                 onPaste={(e) => { e.preventDefault(); setRaw(e.clipboardData.getData('text').trim()); setError(null); }}
+                 aria-describedby="lw-phone-hint lw-auth-error" aria-invalid={!!error}
+-                placeholder="0712 345 678"
++                placeholder={mode === 'email' ? 'name@example.com' : '0712 345 678'}
+                 className="w-full rounded-xl border border-line-strong bg-surface py-3 pl-10 pr-3 text-base text-ink focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/30" />
+             </div>
+-            <p id="lw-phone-hint" className="mt-1 text-xs text-ink-subtle">{t('auth.phoneHint')}</p>
++            <p id="lw-phone-hint" className="mt-1 text-xs text-ink-subtle">{t(mode === 'email' ? 'auth.emailHint' : 'auth.phoneHint')}</p>
+             <div id="lw-auth-error"><InlineError message={error} /></div>
+             <Button type="submit" busy={busy} disabled={!raw.trim()} className="mt-4 w-full">{t('auth.sendCode')}</Button>
++            <button type="button" onClick={() => { setMode(mode === 'email' ? 'phone' : 'email'); setRaw(''); setError(null); }} className="mt-3 text-sm font-medium text-brand-700 hover:underline">
++              {t(mode === 'email' ? 'auth.usePhone' : 'auth.useEmail')}
++            </button>
+           </form>
+         ) : (
+           <form onSubmit={verify} noValidate>
+-            <p className="mb-3 text-sm text-ink-muted">{t('auth.codeSent', { phone: local })}</p>
++            <p className="mb-3 text-sm text-ink-muted">{t(mode === 'email' ? 'auth.codeSentEmail' : 'auth.codeSent', { phone: local })}</p>
+             <OtpInput value={code} onChange={(v) => { setCode(v); setError(null); }} onSubmit={verify} label={t('auth.codeLabel')} disabled={busy} describedBy="lw-auth-error" />
+             <div id="lw-auth-error"><InlineError message={error} /></div>
+             <Button type="submit" busy={busy} disabled={code.length !== 6} className="mt-4 w-full">{t('auth.verify')}</Button>
+@@ -92,12 +106,12 @@ export default function WatchAuth() {
+                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                 <span aria-live="polite">{cd.ready ? t('auth.resend') : t('auth.resendIn', { time: formatCountdown(cd.left) })}</span>
+               </Button>
+-              <button type="button" onClick={() => { setStep('phone'); setError(null); setCode(''); }} className="text-sm font-medium text-ink-subtle underline">{t('auth.changeNumber')}</button>
++              <button type="button" onClick={() => { setStep('phone'); setError(null); setCode(''); }} className="text-sm font-medium text-ink-subtle underline">{t(mode === 'email' ? 'auth.changeEmail' : 'auth.changeNumber')}</button>
+             </div>
+           </form>
+         )}
+ 
+-        <p className="mt-5 text-xs text-ink-subtle">{t('auth.noGoogle')}</p>
++        <p className="mt-5 text-xs text-ink-subtle">{t(mode === 'email' ? 'auth.noGoogleEmail' : 'auth.noGoogle')}</p>
+         <button type="button" onClick={leaveWatchMode} className="mt-4 inline-flex min-h-10 items-center gap-1.5 text-sm font-medium text-brand-700 hover:underline">
+           <ArrowLeft className="h-4 w-4" aria-hidden="true" />{t('auth.backToPms')}
+         </button>
+diff --git a/src/watch/types.ts b/src/watch/types.ts
+index b2a7eaa..2818fce 100644
+--- a/src/watch/types.ts
++++ b/src/watch/types.ts
+@@ -130,4 +130,4 @@ export class SignInError extends Error {
+ export type AuthState =
+   | { status: 'loading' }
+   | { status: 'signedOut' }
+-  | { status: 'signedIn'; phone: string };
++  | { status: 'signedIn'; phone: string; email?: string };

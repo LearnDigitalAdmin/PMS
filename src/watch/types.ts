@@ -130,4 +130,4 @@ export class SignInError extends Error {
 export type AuthState =
   | { status: 'loading' }
   | { status: 'signedOut' }
-  | { status: 'signedIn'; phone: string };
+  | { status: 'signedIn'; phone: string; email?: string };

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft, Eye, RefreshCw, Smartphone } from 'lucide-react';
+import { ArrowLeft, Eye, Mail, RefreshCw, Smartphone } from 'lucide-react';
 import { api } from '../api.ts';
 import { checkSafaricomPhone } from '../../utils/safaricom';
 import { Button, InlineError } from '../components/ui.tsx';
@@ -13,9 +13,10 @@ import { signInErrorKey } from '../i18n.ts';
 import { leaveWatchMode } from '../session.ts';
 import { toSignInError } from '../errors.ts';
 
-/** Landlord Watch sign-in: Kenyan mobile number -> SMS code -> signInWithCustomToken (done inside api.auth.verifyOtp). */
+/** Landlord Watch sign-in: Kenyan mobile number -> SMS code, or email -> emailed code -> signInWithCustomToken (done inside api.auth.verify*). */
 export default function WatchAuth() {
   const { t } = useWatch();
+  const [mode, setMode] = useState<'phone' | 'email'>('phone');
   const [step, setStep] = useState<'phone' | 'code'>('phone');
   const [raw, setRaw] = useState('');
   const [e164, setE164] = useState('');
@@ -28,15 +29,23 @@ export default function WatchAuth() {
   const sendCode = async (e?: FormEvent) => {
     e?.preventDefault();
     if (busy) return;
-    const check = checkSafaricomPhone(step === 'phone' ? raw : e164);
-    if (!check.ok) { setError(t('auth.err.invalid_number')); return; }
+    let id: string, shown: string;
+    if (mode === 'email') {
+      id = (step === 'phone' ? raw : e164).trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(id)) { setError(t('auth.err.invalid_email')); return; }
+      shown = id;
+    } else {
+      const check = checkSafaricomPhone(step === 'phone' ? raw : e164);
+      if (!check.ok) { setError(t('auth.err.invalid_number')); return; }
+      id = check.e164; shown = check.local;
+    }
     setBusy(true); setError(null);
     try {
-      const r = await api.auth.sendOtp(check.e164);
-      setE164(check.e164); setLocal(check.local); setCode(''); setStep('code'); cd.start(r.resendInSec);
+      const r = mode === 'email' ? await api.auth.sendEmailOtp(id) : await api.auth.sendOtp(id);
+      setE164(id); setLocal(shown); setCode(''); setStep('code'); cd.start(r.resendInSec);
     } catch (err) {
       const se = toSignInError(err);
-      if (se.kind === 'cooldown') { setE164(check.e164); setLocal(check.local); setStep('code'); cd.start(se.retryAfterSec ?? 60); }
+      if (se.kind === 'cooldown') { setE164(id); setLocal(shown); setStep('code'); cd.start(se.retryAfterSec ?? 60); }
       setError(t(signInErrorKey(se.kind)));
     } finally { setBusy(false); }
   };
@@ -45,7 +54,7 @@ export default function WatchAuth() {
     e?.preventDefault();
     if (busy || code.length !== 6) return;
     setBusy(true); setError(null);
-    try { await api.auth.verifyOtp(e164, code); }
+    try { await (mode === 'email' ? api.auth.verifyEmailOtp(e164, code) : api.auth.verifyOtp(e164, code)); }
     catch (err) { setError(t(signInErrorKey(toSignInError(err).kind))); setCode(''); setBusy(false); }
     // On success the auth listener moves the app on; nothing else to do here.
   };
@@ -67,23 +76,28 @@ export default function WatchAuth() {
 
         {step === 'phone' ? (
           <form onSubmit={sendCode} noValidate>
-            <label htmlFor="lw-phone" className="mb-1 block text-sm font-medium text-ink-soft">{t('auth.phone')}</label>
+            <label htmlFor="lw-phone" className="mb-1 block text-sm font-medium text-ink-soft">{t(mode === 'email' ? 'auth.email' : 'auth.phone')}</label>
             <div className="relative">
-              <Smartphone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" aria-hidden="true" />
-              <input id="lw-phone" type="tel" inputMode="tel" autoComplete="tel" autoFocus value={raw}
+              {mode === 'email'
+                ? <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" aria-hidden="true" />
+                : <Smartphone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" aria-hidden="true" />}
+              <input id="lw-phone" type={mode === 'email' ? 'email' : 'tel'} inputMode={mode === 'email' ? 'email' : 'tel'} autoComplete={mode === 'email' ? 'email' : 'tel'} autoFocus value={raw}
                 onChange={(e) => { setRaw(e.target.value); setError(null); }}
                 onPaste={(e) => { e.preventDefault(); setRaw(e.clipboardData.getData('text').trim()); setError(null); }}
                 aria-describedby="lw-phone-hint lw-auth-error" aria-invalid={!!error}
-                placeholder="0712 345 678"
+                placeholder={mode === 'email' ? 'name@example.com' : '0712 345 678'}
                 className="w-full rounded-xl border border-line-strong bg-surface py-3 pl-10 pr-3 text-base text-ink focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/30" />
             </div>
-            <p id="lw-phone-hint" className="mt-1 text-xs text-ink-subtle">{t('auth.phoneHint')}</p>
+            <p id="lw-phone-hint" className="mt-1 text-xs text-ink-subtle">{t(mode === 'email' ? 'auth.emailHint' : 'auth.phoneHint')}</p>
             <div id="lw-auth-error"><InlineError message={error} /></div>
             <Button type="submit" busy={busy} disabled={!raw.trim()} className="mt-4 w-full">{t('auth.sendCode')}</Button>
+            <button type="button" onClick={() => { setMode(mode === 'email' ? 'phone' : 'email'); setRaw(''); setError(null); }} className="mt-3 text-sm font-medium text-brand-700 hover:underline">
+              {t(mode === 'email' ? 'auth.usePhone' : 'auth.useEmail')}
+            </button>
           </form>
         ) : (
           <form onSubmit={verify} noValidate>
-            <p className="mb-3 text-sm text-ink-muted">{t('auth.codeSent', { phone: local })}</p>
+            <p className="mb-3 text-sm text-ink-muted">{t(mode === 'email' ? 'auth.codeSentEmail' : 'auth.codeSent', { phone: local })}</p>
             <OtpInput value={code} onChange={(v) => { setCode(v); setError(null); }} onSubmit={verify} label={t('auth.codeLabel')} disabled={busy} describedBy="lw-auth-error" />
             <div id="lw-auth-error"><InlineError message={error} /></div>
             <Button type="submit" busy={busy} disabled={code.length !== 6} className="mt-4 w-full">{t('auth.verify')}</Button>
@@ -92,12 +106,12 @@ export default function WatchAuth() {
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 <span aria-live="polite">{cd.ready ? t('auth.resend') : t('auth.resendIn', { time: formatCountdown(cd.left) })}</span>
               </Button>
-              <button type="button" onClick={() => { setStep('phone'); setError(null); setCode(''); }} className="text-sm font-medium text-ink-subtle underline">{t('auth.changeNumber')}</button>
+              <button type="button" onClick={() => { setStep('phone'); setError(null); setCode(''); }} className="text-sm font-medium text-ink-subtle underline">{t(mode === 'email' ? 'auth.changeEmail' : 'auth.changeNumber')}</button>
             </div>
           </form>
         )}
 
-        <p className="mt-5 text-xs text-ink-subtle">{t('auth.noGoogle')}</p>
+        <p className="mt-5 text-xs text-ink-subtle">{t(mode === 'email' ? 'auth.noGoogleEmail' : 'auth.noGoogle')}</p>
         <button type="button" onClick={leaveWatchMode} className="mt-4 inline-flex min-h-10 items-center gap-1.5 text-sm font-medium text-brand-700 hover:underline">
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />{t('auth.backToPms')}
         </button>

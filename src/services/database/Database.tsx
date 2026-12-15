@@ -71,6 +71,7 @@ export interface Property {
   ownerId?: string | null;
   /** The property owner's Safaricom number, stored as +2547XXXXXXXX. */
   ownerPhone?: string | null;
+  ownerEmail?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -180,6 +181,8 @@ export interface PropertyInput {
   isRestricted?: boolean; // Added for access control
   /** Owner's Safaricom number. REQUIRED when creating a property; validated and stored as +2547XXXXXXXX. */
   ownerPhone?: string;
+  /** Owner email (optional); a valid email lets the owner skip the Safaricom number. */
+  ownerEmail?: string;
   /** Units to create with the property (required on create). maxUnits becomes the total count. */
   units?: UnitSpec[];
 }
@@ -211,6 +214,7 @@ export interface PropertyWithUnits {
   billingMode: 'rent_only' | 'full';
   ownerId?: string | null;
   ownerPhone?: string | null;
+  ownerEmail?: string | null;
   createdAt: string;
   updatedAt: string;
   units: Unit[];
@@ -2269,12 +2273,15 @@ async setPropertyOwnerId(id: number, ownerId: string): Promise<void> {
 }
 
 /** Apply owner fields that arrived from the cloud (sync only; the cloud copy was validated where it was written). */
-async applyRemoteOwner(id: number, remote: { ownerId?: unknown; ownerPhone?: unknown }): Promise<void> {
+async applyRemoteOwner(id: number, remote: { ownerId?: unknown; ownerPhone?: unknown; ownerEmail?: unknown }): Promise<void> {
   if (typeof remote.ownerId === 'string' && /^PYP-\d{4,}$/.test(remote.ownerId)) {
     await this.setPropertyOwnerId(id, remote.ownerId);
   }
   if (typeof remote.ownerPhone === 'string' && remote.ownerPhone.trim()) {
     await this.db!.run(`UPDATE properties SET owner_phone = ? WHERE id = ?`, [remote.ownerPhone.trim(), id]);
+  }
+  if (typeof remote.ownerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(remote.ownerEmail.trim())) {
+    await this.db!.run(`UPDATE properties SET owner_email = ? WHERE id = ?`, [remote.ownerEmail.trim().toLowerCase(), id]);
   }
 }
 
@@ -2320,13 +2327,24 @@ async updateProperty(id: number, property: Partial<PropertyInput>): Promise<void
     fields.push('billing_mode = ?');
     values.push(property.billingMode === 'rent_only' ? 'rent_only' : 'full');
   }
+  const updEmail = property.ownerEmail !== undefined ? property.ownerEmail.trim().toLowerCase() : undefined;
+  if (updEmail !== undefined) {
+    if (updEmail && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(updEmail)) throw new Error('Owner email: enter a valid email address.');
+    fields.push('owner_email = ?');
+    values.push(updEmail || null);
+  }
   if (property.ownerPhone !== undefined) {
-    const ownerCheck = checkSafaricomPhone(property.ownerPhone);
-    if (!ownerCheck.ok) {
-      throw new Error(`Owner phone: ${ownerCheck.message}`);
+    if (!property.ownerPhone.trim() && updEmail) {
+      fields.push('owner_phone = ?');
+      values.push(null);   // email-only owner (e.g. abroad)
+    } else {
+      const ownerCheck = checkSafaricomPhone(property.ownerPhone);
+      if (!ownerCheck.ok) {
+        throw new Error(`Owner phone: ${ownerCheck.message}`);
+      }
+      fields.push('owner_phone = ?');
+      values.push(ownerCheck.e164);
     }
-    fields.push('owner_phone = ?');
-    values.push(ownerCheck.e164);
   }
   
   fields.push('updated_at = CURRENT_TIMESTAMP');
@@ -2657,9 +2675,15 @@ async checkUserLimits(userId: number): Promise<{
     if (!canCreate.allowed) {
       throw new Error(canCreate.reason);
     }
-    const ownerCheck = checkSafaricomPhone(property.ownerPhone);
-    if (!ownerCheck.ok) {
-      throw new Error(`Owner phone: ${ownerCheck.message}`);
+    const newEmail = (property.ownerEmail ?? '').trim().toLowerCase();
+    if (newEmail && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(newEmail)) throw new Error('Owner email: enter a valid email address.');
+    let newOwnerPhone: string | null = null;
+    if (!((property.ownerPhone ?? '').trim() === '' && newEmail)) {
+      const ownerCheck = checkSafaricomPhone(property.ownerPhone);
+      if (!ownerCheck.ok) {
+        throw new Error(`Owner phone: ${ownerCheck.message}`);
+      }
+      newOwnerPhone = ownerCheck.e164;
     }
     // Units are chosen when the property is added; max_units is simply how many were chosen.
     const unitSpecs = property.units || [];
@@ -2671,8 +2695,8 @@ async checkUserLimits(userId: number): Promise<{
     const newPropertyId = await this.generatePropertyId();
 
     const query = `
-      INSERT INTO properties (id, user_id, company_id, name, address, description, image, agent_commission_rate, max_units, billing_mode, owner_phone)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO properties (id, user_id, company_id, name, address, description, image, agent_commission_rate, max_units, billing_mode, owner_phone, owner_email)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     const result = await this.db!.run(query, [
@@ -2686,7 +2710,8 @@ async checkUserLimits(userId: number): Promise<{
       property.agentCommissionRate || 0,
       totalUnits,
       property.billingMode === 'rent_only' ? 'rent_only' : 'full',
-      ownerCheck.e164
+      newOwnerPhone,
+      newEmail || null
     ]);
 
     await this.stampRow('properties', newPropertyId, undefined, property.officeId);
@@ -3101,6 +3126,7 @@ async refreshCurrentUser(id: number): Promise<User | null> {
       isRestricted: Boolean(row.is_restricted),
       ownerId: row.owner_id || null,
       ownerPhone: row.owner_phone || null,
+      ownerEmail: row.owner_email || null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };

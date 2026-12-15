@@ -73,8 +73,8 @@ export default function WatchApp() {
   else if (view === 'overview') body = <Overview data={data} month={month} onMonth={setMonth} />;
   else if (view === 'tenants') body = <Tenants data={data} />;
   else if (view === 'money') body = <Money data={data} month={month} onMonth={setMonth} />;
-  else if (view === 'reports' && active) body = <Reports key={active.ownerId} ownerId={active.ownerId} signedPhone={auth.status === 'signedIn' ? auth.phone : null} />;
-  else if (view === 'transcripts' && active) body = <Transcripts key={active.ownerId} data={data} ownerId={active.ownerId} signedPhone={auth.status === 'signedIn' ? auth.phone : null} />;
+  else if (view === 'reports' && active) body = <Reports key={active.ownerId} ownerId={active.ownerId} signedPhone={auth.status === 'signedIn' ? auth.phone || null : null} />;
+  else if (view === 'transcripts' && active) body = <Transcripts key={active.ownerId} data={data} ownerId={active.ownerId} signedPhone={auth.status === 'signedIn' ? auth.phone || null : null} />;
   else body = <Settings data={data} onAdd={() => setAdding(true)} />;
   if (view === 'settings' && data.snapshot) body = <Settings data={data} onAdd={() => setAdding(true)} />;
 
