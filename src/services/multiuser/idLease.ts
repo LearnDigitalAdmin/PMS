@@ -21,6 +21,8 @@ export interface LeaseDeps {
   isOnline(): boolean;
   /** Reads session_member.multi_user (cached by the caller if it likes). */
   isMultiUser(): Promise<boolean>;
+  /** Single-user accounts only: with no block left AND no connection, fall back to the legacy MAX+1 generator instead of blocking. */
+  allowLegacyFallback?(): Promise<boolean>;
   now?(): Date;
 }
 
@@ -52,7 +54,10 @@ export class IdLeaser {
     let blocks = await this.load();
     let taken = this.takeCapped(blocks, kind);
     if (!taken) {
-      if (!this.deps.isOnline()) throw new IdLeaseError(MU_ERRORS.idLeaseExhausted, 'Connect once to keep adding.');
+      if (!this.deps.isOnline()) {
+        if (await this.deps.allowLegacyFallback?.()) return null;
+        throw new IdLeaseError(MU_ERRORS.idLeaseExhausted, 'Connect once to keep adding.');
+      }
       await this.renew(kind);
       blocks = await this.load();
       taken = this.takeCapped(blocks, kind);
@@ -72,6 +77,14 @@ export class IdLeaser {
     if (!t) return null;
     const block = t.blocks.find((b) => b.kind === kind && b.next - 1 === t.id) ?? t.blocks.find((b) => b.kind === kind && t.id >= b.from && t.id <= b.to)!;
     return { id: t.id, block, blocks: t.blocks };
+  }
+
+  /** Top up every kind that is running low (call when online: at sign-in and on reconnect) so offline work never runs dry. */
+  async prefetch(): Promise<void> {
+    if (!this.deps.isOnline()) return;
+    for (const kind of ['property', 'unit', 'invoice'] as IdKind[]) {
+      try { if (needsRenewal(await this.load(), kind)) await this.renew(kind); } catch { /* retried next time */ }
+    }
   }
 
   /** Ask the server for another block and store it. Safe to call concurrently (one in flight per kind). */

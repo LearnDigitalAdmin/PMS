@@ -1,4 +1,5 @@
 // Leases: list, create/edit (clauses can be edited, removed or added), issue (PDF + SMS link) and tenant requests (renew / extend).
+import { emptyCondition, type Cond } from '../../services/lease/unitCondition';
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FileSignature } from 'lucide-react';
@@ -25,6 +26,7 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
     landlordName: initial.landlordName ?? (localStorage.getItem('lease.landlordName') || storedPartyName()), landlordPhone: initial.landlordPhone ?? '', tenantIdNo: initial.tenantIdNo ?? '',
     startDate: initial.startDate ?? today(), endDate: initial.endDate ?? addMonths(today(), 12), rent: initial.rent ?? 0, deposit: initial.deposit ?? 0, dueDay: initial.dueDay ?? 5, noticeDays: initial.noticeDays ?? 30,
     clauses: (initial.clauses?.length ? initial.clauses : cloneDefaults()).filter((c) => c.id !== LOCKED_CLAUSE_ID),
+    condition: initial.condition ?? emptyCondition(),
   }));
   const [busy, setBusy] = useState(''); const [err, setErr] = useState(''); const [done, setDone] = useState<{ link: string; sms: boolean } | null>(null);
   const set = <K extends keyof LeaseInput>(k: K, v: LeaseInput[K]) => setF((x) => ({ ...x, [k]: v }));
@@ -59,6 +61,26 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
           <label className="text-sm">Deposit (KES)<input type="number" className={inp} value={f.deposit} onChange={(e) => set('deposit', Number(e.target.value))} /></label>
           <label className="text-sm">Rent due day (1-28)<input type="number" min={1} max={28} className={inp} value={f.dueDay} onChange={(e) => set('dueDay', Number(e.target.value))} /></label>
           <label className="text-sm">Notice period (days)<input type="number" className={inp} value={f.noticeDays} onChange={(e) => set('noticeDays', Number(e.target.value))} /></label>
+        </div>
+        <div>
+          <h3 className="font-semibold text-sm mb-1">Unit condition at handover (attached as Schedule 1)</h3>
+          <p className="text-xs text-gray-500 mb-2">Mark what you inspected; anything left blank is printed as a blank to fill in by hand.</p>
+          <div className="max-h-56 overflow-y-auto border rounded">
+            {(f.condition ?? emptyCondition()).items.map((it, i) => (
+              <div key={i} className="grid grid-cols-[1fr_92px_1fr] gap-2 px-2 py-1 border-b text-xs items-center">
+                <span>{it.area}: {it.item}</span>
+                <select className="border rounded px-1 py-1" value={it.condition} onChange={(e) => set('condition', { ...(f.condition ?? emptyCondition()), items: (f.condition ?? emptyCondition()).items.map((x, j) => (j === i ? { ...x, condition: e.target.value as Cond } : x)) })}>
+                  <option value="">-</option><option value="good">Good</option><option value="fair">Fair</option><option value="poor">Poor</option><option value="na">N/A</option>
+                </select>
+                <input className="border rounded px-1 py-1" placeholder="Notes" value={it.notes} onChange={(e) => set('condition', { ...(f.condition ?? emptyCondition()), items: (f.condition ?? emptyCondition()).items.map((x, j) => (j === i ? { ...x, notes: e.target.value } : x)) })} />
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-2 mt-2">
+            <label className="text-xs">Water meter<input className={inp} value={f.condition?.waterMeter ?? ''} onChange={(e) => set('condition', { ...(f.condition ?? emptyCondition()), waterMeter: e.target.value })} /></label>
+            <label className="text-xs">Electricity meter<input className={inp} value={f.condition?.powerMeter ?? ''} onChange={(e) => set('condition', { ...(f.condition ?? emptyCondition()), powerMeter: e.target.value })} /></label>
+            <label className="text-xs">Keys given<input type="number" className={inp} value={f.condition?.keys ?? 2} onChange={(e) => set('condition', { ...(f.condition ?? emptyCondition()), keys: Number(e.target.value) })} /></label>
+          </div>
         </div>
         <div>
           <div className="flex justify-between items-center mb-2"><h3 className="font-semibold text-sm">Clauses ({f.clauses.filter((c) => c.enabled).length} included)</h3>

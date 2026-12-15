@@ -1,4 +1,5 @@
 // Thin client for the pmsLease callable (PAY functions). All lease data lives server-side; PMS only edits and generates the PDF.
+import type { UnitCondition } from './unitCondition';
 import { callable } from '../multiuser/firebase';
 import type { Clause } from './defaultClauses';
 
@@ -7,6 +8,8 @@ export interface LeaseInput {
   id?: string; tenantId: number | string; propertyId: number | string; unitNumber: string; propertyName: string; premises: string;
   landlordName: string; landlordPhone?: string; tenantIdNo?: string; startDate: string; endDate: string;
   rent: number; deposit: number; dueDay: number; noticeDays: number; clauses: Clause[];
+  /** Unit condition report, printed as Schedule 1 of the agreement. */
+  condition?: UnitCondition;
 }
 export interface Lease extends LeaseInput {
   id: string; status: LeaseStatus; officeId: string; tenantName: string; tenantPhone: string; link: string | null;

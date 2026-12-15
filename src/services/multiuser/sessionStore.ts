@@ -2,6 +2,7 @@
 // The signed-in person's multi-user context (who, which root, role, office, scope, plan, offices). An external store so any
 // component re-renders when it changes, plus bootstrap/teardown called by the auth layer. Owners of single-user accounts get
 // role 'owner', accountType 'landlord', multiUser false: exactly today's behaviour.
+import { idHighWater } from '../database/idHighWater';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import type { AccountType, Office, PlanId, PmsRole, ScopeMode } from '../../types/multiuser';
@@ -55,10 +56,24 @@ function applyRuntime(s: SessionSnapshot, uid: string, offices: Office[]) {
   const lite: SessionLite = { rootId: s.rootId, uid, role: s.me.role, officeId: s.me.officeId, scope: s.me.scope, multiUser: s.multiUser };
   const leaser = new IdLeaser({
     db: sqlDb(),
-    call: async (kind, count) => (await callable<{ kind: string; count: number }, { from: number; to: number }>('pmsLeaseIds')({ kind, count })).data,
+    call: async (kind, count) => {
+      // Tell the server the highest id this device already holds (offline-created, maybe not synced yet) so the block starts above it.
+      let floor = 0;
+      try {
+        const q = kind === 'property' ? `SELECT MAX(id) AS m FROM properties WHERE id >= 111 AND id <= 11109`
+          : kind === 'invoice' ? `SELECT MAX(id) AS m FROM invoices WHERE id >= 1111111 AND id < 1000000000` : '';
+        if (q) floor = Number((await database.db!.query(q)).values?.[0]?.m) || 0;
+        if (kind === 'property' || kind === 'invoice') floor = Math.max(floor, idHighWater.get(kind === 'property' ? 'properties' : 'invoices'));
+      } catch { /* no floor: the server still seeds from the cloud maximum */ }
+      return (await callable<{ kind: string; count: number; floor?: number }, { from: number; to: number }>('pmsLeaseIds')({ kind, count, floor: floor || undefined })).data;
+    },
     isOnline,
-    isMultiUser: async () => getSession().multiUser,
+    // Every account leases ids now (single-user too): blocks are server-issued, so offline devices can never collide.
+    isMultiUser: async () => true,
+    allowLegacyFallback: async () => !getSession().multiUser,
   });
+  void leaser.prefetch();
+  if (typeof window !== 'undefined') window.addEventListener('online', () => { void leaser.prefetch(); });
   configureRuntime({ session: lite, leaser, officeCodes: Object.fromEntries(offices.map((o) => [o.id, o.code])) });
 }
 

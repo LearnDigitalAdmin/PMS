@@ -97,6 +97,8 @@ const Properties: React.FC<PropertyListProps> = ({
   const [unitSpecs, setUnitSpecs] = useState<UnitSpec[]>([newUnitSpec()]);
   const [unitError, setUnitError] = useState('');
   const [landlord, setLandlord] = useState<LandlordDraft>(emptyLandlord());
+  const [landlordInternal, setLandlordInternal] = useState(false);
+  useEffect(() => { if (accountType === 'agency') void landlordApi.caps().then(setLandlordInternal); }, [accountType]);
   
   // Image handling refs
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -309,7 +311,7 @@ const Properties: React.FC<PropertyListProps> = ({
       if (accountType === 'agency' && created?.id != null) {
         // Property is saved; landlord payout setup + agreement run on the server. A failure here never loses the property.
         try {
-          await landlordApi.save(created.id, { propertyName: propertyInput.name, propertyAddress: propertyInput.address, officeId: propertyInput.officeId, brand: brandForAgreement(propertyInput.officeId), draft: { ...landlord, phone: formData.ownerPhone, commissionPct: landlord.commissionPct || formData.agentCommissionRate } });
+          await landlordApi.save(created.id, { propertyName: propertyInput.name, propertyAddress: propertyInput.address, officeId: propertyInput.officeId, brand: brandForAgreement(propertyInput.officeId), draft: { ...landlord, phone: formData.ownerPhone, commissionPct: formData.agentCommissionRate } });
         } catch (err) {
           window.alert(`Property saved, but landlord setup failed: ${(err as Error).message}. Open the property > Landlord to retry.`);
         }
@@ -853,6 +855,7 @@ const Properties: React.FC<PropertyListProps> = ({
         offices={officeChoices}
         defaultOfficeId={headerOfficeId}
         landlord={accountType === 'agency' ? landlord : undefined}
+        landlordInternal={landlordInternal}
         setLandlord={setLandlord}
         onSubmit={handleAddProperty}
         formData={formData}

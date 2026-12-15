@@ -1,0 +1,79 @@
+diff --git a/src/services/multiuser/idLease.ts b/src/services/multiuser/idLease.ts
+index 82c7f60..d90df4d 100644
+--- a/src/services/multiuser/idLease.ts
++++ b/src/services/multiuser/idLease.ts
+@@ -21,6 +21,8 @@ export interface LeaseDeps {
+   isOnline(): boolean;
+   /** Reads session_member.multi_user (cached by the caller if it likes). */
+   isMultiUser(): Promise<boolean>;
++  /** Single-user accounts only: with no block left AND no connection, fall back to the legacy MAX+1 generator instead of blocking. */
++  allowLegacyFallback?(): Promise<boolean>;
+   now?(): Date;
+ }
+ 
+@@ -52,7 +54,10 @@ export class IdLeaser {
+     let blocks = await this.load();
+     let taken = this.takeCapped(blocks, kind);
+     if (!taken) {
+-      if (!this.deps.isOnline()) throw new IdLeaseError(MU_ERRORS.idLeaseExhausted, 'Connect once to keep adding.');
++      if (!this.deps.isOnline()) {
++        if (await this.deps.allowLegacyFallback?.()) return null;
++        throw new IdLeaseError(MU_ERRORS.idLeaseExhausted, 'Connect once to keep adding.');
++      }
+       await this.renew(kind);
+       blocks = await this.load();
+       taken = this.takeCapped(blocks, kind);
+@@ -74,6 +79,14 @@ export class IdLeaser {
+     return { id: t.id, block, blocks: t.blocks };
+   }
+ 
++  /** Top up every kind that is running low (call when online: at sign-in and on reconnect) so offline work never runs dry. */
++  async prefetch(): Promise<void> {
++    if (!this.deps.isOnline()) return;
++    for (const kind of ['property', 'unit', 'invoice'] as IdKind[]) {
++      try { if (needsRenewal(await this.load(), kind)) await this.renew(kind); } catch { /* retried next time */ }
++    }
++  }
++
+   /** Ask the server for another block and store it. Safe to call concurrently (one in flight per kind). */
+   async renew(kind: IdKind): Promise<void> {
+     if (this.renewing.has(kind)) return;
+diff --git a/src/services/multiuser/sessionStore.ts b/src/services/multiuser/sessionStore.ts
+index 938dad3..b99061a 100644
+--- a/src/services/multiuser/sessionStore.ts
++++ b/src/services/multiuser/sessionStore.ts
+@@ -2,6 +2,7 @@
+ // The signed-in person's multi-user context (who, which root, role, office, scope, plan, offices). An external store so any
+ // component re-renders when it changes, plus bootstrap/teardown called by the auth layer. Owners of single-user accounts get
+ // role 'owner', accountType 'landlord', multiUser false: exactly today's behaviour.
++import { idHighWater } from '../database/idHighWater';
+ import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+ import type { User } from 'firebase/auth';
+ import type { AccountType, Office, PlanId, PmsRole, ScopeMode } from '../../types/multiuser';
+@@ -55,10 +56,24 @@ function applyRuntime(s: SessionSnapshot, uid: string, offices: Office[]) {
+   const lite: SessionLite = { rootId: s.rootId, uid, role: s.me.role, officeId: s.me.officeId, scope: s.me.scope, multiUser: s.multiUser };
+   const leaser = new IdLeaser({
+     db: sqlDb(),
+-    call: async (kind, count) => (await callable<{ kind: string; count: number }, { from: number; to: number }>('pmsLeaseIds')({ kind, count })).data,
++    call: async (kind, count) => {
++      // Tell the server the highest id this device already holds (offline-created, maybe not synced yet) so the block starts above it.
++      let floor = 0;
++      try {
++        const q = kind === 'property' ? `SELECT MAX(id) AS m FROM properties WHERE id >= 111 AND id <= 11109`
++          : kind === 'invoice' ? `SELECT MAX(id) AS m FROM invoices WHERE id >= 1111111 AND id < 1000000000` : '';
++        if (q) floor = Number((await database.db!.query(q)).values?.[0]?.m) || 0;
++        if (kind === 'property' || kind === 'invoice') floor = Math.max(floor, idHighWater.get(kind === 'property' ? 'properties' : 'invoices'));
++      } catch { /* no floor: the server still seeds from the cloud maximum */ }
++      return (await callable<{ kind: string; count: number; floor?: number }, { from: number; to: number }>('pmsLeaseIds')({ kind, count, floor: floor || undefined })).data;
++    },
+     isOnline,
+-    isMultiUser: async () => getSession().multiUser,
++    // Every account leases ids now (single-user too): blocks are server-issued, so offline devices can never collide.
++    isMultiUser: async () => true,
++    allowLegacyFallback: async () => !getSession().multiUser,
+   });
++  void leaser.prefetch();
++  if (typeof window !== 'undefined') window.addEventListener('online', () => { void leaser.prefetch(); });
+   configureRuntime({ session: lite, leaser, officeCodes: Object.fromEntries(offices.map((o) => [o.id, o.code])) });
+ }
+ 

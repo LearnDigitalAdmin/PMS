@@ -12,7 +12,9 @@ const LandlordPanel: React.FC<{ propertyId: string | number; propertyName: strin
   const [edit, setEdit] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
-  const [dl, setDl] = useState({ label: '', amount: 0 });
+  const [dl, setDl] = useState<{ label: string; amount: number; flag: 'agency_fee' | 'third_party' }>({ label: '', amount: 0, flag: 'third_party' });
+  const [internal, setInternal] = useState(false);
+  useEffect(() => { void landlordApi.caps().then(setInternal); }, []);
   const [owed, setOwed] = useState<number | null>(null);
 
   const load = useCallback(async () => {
@@ -23,7 +25,7 @@ const LandlordPanel: React.FC<{ propertyId: string | number; propertyName: strin
   }, [propertyId]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    if (rec) setDraft({ ...emptyLandlord(rec.commissionPct), name: rec.landlord.name, phone: rec.landlord.phone, email: rec.landlord.email || '', idNo: rec.landlord.idNo || '', kraPin: rec.landlord.kraPin || '', address: rec.landlord.address || '', mode: rec.mode, commissionPct: rec.commissionPct, termMonths: rec.termMonths, noticeDays: rec.noticeDays, collectByDay: rec.settlement.collectByDay, settleKind: rec.settlement.settleOnDay ? 'on' : 'within', settleWithinDays: rec.settlement.settleWithinDays ?? 3, settleOnDay: rec.settlement.settleOnDay ?? 10, notifyPhones: rec.notifyPhones.join(', '), notifyEmails: (rec.notifyEmails || []).join(', ') });
+    if (rec) setDraft({ ...emptyLandlord(rec.commissionPct), name: rec.landlord.name, phone: rec.landlord.phone, email: rec.landlord.email || '', idNo: rec.landlord.idNo || '', kraPin: rec.landlord.kraPin || '', address: rec.landlord.address || '', mode: rec.mode, commissionPct: rec.commissionPct, termMonths: rec.termMonths, noticeDays: rec.noticeDays, collectByDay: rec.settlement.collectByDay, settleKind: (rec.settlement as { cycle?: unknown }).cycle ? 'cycle' : rec.settlement.settleOnDay ? 'on' : 'within', settleWithinDays: rec.settlement.settleWithinDays ?? 3, settleOnDay: rec.settlement.settleOnDay ?? 10, notifyPhones: rec.notifyPhones.join(', '), notifyEmails: (rec.notifyEmails || []).join(', '), feeTenantPct: rec.feeSplit?.tenantPct ?? 0 });
   }, [rec]);
 
   const run = async (f: () => Promise<unknown>, ok: string) => { setBusy(true); setMsg(''); try { await f(); setMsg(ok); await load(); } catch (e) { setMsg((e as Error).message || 'Failed'); } finally { setBusy(false); } };
@@ -42,17 +44,17 @@ const LandlordPanel: React.FC<{ propertyId: string | number; propertyName: strin
             <div>
               <div className="font-medium mb-1">Deductions</div>
               {open.length === 0 && <div className="text-ink-subtle">None open.</div>}
-              {open.map((d) => (<div key={d.id} className="flex justify-between py-1 border-b border-line"><span>{d.label}</span><span>{kes(d.remainingMinor)} of {kes(d.totalMinor)} <button className="text-red-600 ml-2" disabled={busy} onClick={() => run(() => landlordApi.cancelDeduction(propertyId, d.id), 'Cancelled')}>cancel</button></span></div>))}
-              <div className="flex gap-2 mt-2"><input className="flex-1 px-3 py-2 border border-line rounded-xl" placeholder="Reason" value={dl.label} onChange={(e) => setDl({ ...dl, label: e.target.value })} /><input className="w-28 px-3 py-2 border border-line rounded-xl" type="number" placeholder="KES" value={dl.amount || ''} onChange={(e) => setDl({ ...dl, amount: Number(e.target.value) })} /><button className="px-3 rounded-xl bg-blue-600 text-white" disabled={busy || !dl.label || dl.amount <= 0} onClick={() => run(async () => { await landlordApi.addDeduction(propertyId, dl.label, dl.amount); setDl({ label: '', amount: 0 }); }, 'Added; landlord notified')}>Add</button></div>
+              {open.map((d) => (<div key={d.id} className="flex justify-between py-1 border-b border-line"><span>{d.label} <em className="text-xs text-ink-subtle">({d.flag === 'agency_fee' ? 'our fee' : 'third-party'})</em></span><span>{kes(d.remainingMinor)} of {kes(d.totalMinor)} <button className="text-red-600 ml-2" disabled={busy} onClick={() => run(() => landlordApi.cancelDeduction(propertyId, d.id), 'Cancelled')}>cancel</button></span></div>))}
+              <div className="flex gap-2 mt-2"><input className="flex-1 px-3 py-2 border border-line rounded-xl" placeholder="Reason" value={dl.label} onChange={(e) => setDl({ ...dl, label: e.target.value })} /><select className="px-2 border border-line rounded-xl" value={dl.flag} onChange={(e) => setDl({ ...dl, flag: e.target.value as 'agency_fee' | 'third_party' })}><option value="third_party">Third-party</option><option value="agency_fee">Our fee</option></select><input className="w-28 px-3 py-2 border border-line rounded-xl" type="number" placeholder="KES" value={dl.amount || ''} onChange={(e) => setDl({ ...dl, amount: Number(e.target.value) })} /><button className="px-3 rounded-xl bg-blue-600 text-white" disabled={busy || !dl.label || dl.amount <= 0} onClick={() => run(async () => { await landlordApi.addDeduction(propertyId, dl.label, dl.amount, dl.flag); setDl({ label: '', amount: 0, flag: 'third_party' }); }, 'Added; landlord notified')}>Add</button></div>
             </div>
-            {rec.mode === 'legacy' && (<div className="flex items-center justify-between"><span>Owed to landlord: <b>{owed == null ? '…' : kes(owed)}</b></span><button className="px-3 py-2 rounded-xl bg-green-600 text-white" disabled={busy || !owed} onClick={() => run(() => landlordApi.payout(propertyId), 'Remitted')}>Pay landlord now</button></div>)}
+            {rec.mode === 'legacy' && internal && (<div className="flex items-center justify-between"><span>Owed to landlord: <b>{owed == null ? '…' : kes(owed)}</b></span><button className="px-3 py-2 rounded-xl bg-green-600 text-white" disabled={busy || !owed} onClick={() => run(() => landlordApi.payout(propertyId), 'Remitted')}>Pay landlord now</button></div>)}
             <div className="flex gap-4"><button className="text-blue-600" onClick={() => setEdit(true)}>Update details / regenerate agreement</button><button className="text-blue-600" disabled={busy} onClick={() => run(() => landlordApi.resend(propertyId), 'Agreement re-sent by SMS and email')}>Resend agreement</button></div>
           </div>
         )}
         {edit && (
           <div className="space-y-3">
             {rec && <p className="text-xs text-ink-subtle">Leave the payout account blank to keep the current one. Saving regenerates the agreement (new version) and re-sends it by SMS and email.</p>}
-            <LandlordForm value={draft} onChange={setDraft} hideDeductions />
+            <LandlordForm value={draft} onChange={setDraft} hideDeductions internal={internal} />
             <button className="w-full py-2.5 rounded-xl bg-blue-600 text-white disabled:opacity-50" disabled={busy || !draft.name || !draft.email.includes('@') || (!rec && !draft.payout.accountNumber)} onClick={() => run(() => landlordApi.save(propertyId, { propertyName, officeId, draft, brand }), 'Saved. Agreement generated and sent.')}>{busy ? 'Working…' : 'Save and generate agreement'}</button>
           </div>
         )}

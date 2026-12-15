@@ -1,6 +1,7 @@
 // AccountingService — loads the facts (invoices, what was paid and how) from SQLite and hands them to the pure engine in
 // src/services/accounting. Nothing here decides a number: it only fetches, caches the server-side facts (platform
 // payments, plan + SMS costs) and shapes the result. Every screen asks this service, so every screen agrees.
+import { landlordDealCosts } from '../landlord/landlordApi';
 import { getApp } from 'firebase/app';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { database } from './Database';
@@ -136,7 +137,10 @@ class AccountingService {
     const invoices = await this.loadInvoiceFacts(propertyId, month);
     const payments = await this.loadPaymentFacts(invoices.map((i) => i.id));
     const saved = options.agreedCosts && options.extraCredits ? null : await this.loadManualItems(propertyId, month);
-    const agreedCosts = options.agreedCosts ?? saved!.agreedCosts;
+    // Landlord-agreement deductions actually recovered from this month's rent come off the landlord's statement too (server ledger lines,
+    // never manual transcript rows, so nothing is counted twice).
+    const dealCosts = options.agreedCosts ? [] : await landlordDealCosts(propertyId, month);
+    const agreedCosts = options.agreedCosts ?? [...saved!.agreedCosts, ...dealCosts];
     const extraCredits = options.extraCredits ?? saved!.extraCredits;
 
     let includeBills: boolean; let source: PropertyMonthView['includeBillsSource'];

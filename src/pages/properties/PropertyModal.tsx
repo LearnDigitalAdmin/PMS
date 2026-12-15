@@ -46,6 +46,7 @@ interface PropertyModalProps {
   /** Agency accounts: landlord details + payout + agreement terms, collected when the property is added. */
   landlord?: LandlordDraft;
   setLandlord?: (v: LandlordDraft) => void;
+  landlordInternal?: boolean;
 }
 
 const PropertyModal: React.FC<PropertyModalProps> = memo(({
@@ -69,6 +70,7 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
   isEdit,
   landlord,
   setLandlord,
+  landlordInternal,
   offices,
   defaultOfficeId
 }) => {
@@ -162,7 +164,7 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
             <div className="border border-line rounded-2xl p-4">
               <div className="font-medium text-ink mb-1">Landlord &amp; management agreement</div>
               <p className="text-xs text-ink-subtle mb-3">Landlord phone above is used for alerts. A legal agreement is generated and sent to the landlord when you save.</p>
-              <LandlordForm value={landlord} onChange={setLandlord} hidePhone />
+              <LandlordForm value={landlord} onChange={setLandlord} hidePhone hideCommission internal={landlordInternal} />
             </div>
           )}
 
@@ -299,6 +301,7 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
             <label className="block text-sm font-medium text-ink-soft mb-2">
               Agent Commission Rate (%)
             </label>
+            <p className="text-xs text-ink-subtle mb-2">Charged on base rent only. Bills (water, power, garbage...) never earn commission.</p>
             <input
               type="number"
               value={formData.agentCommissionRate}

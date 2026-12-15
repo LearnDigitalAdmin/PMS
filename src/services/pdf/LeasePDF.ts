@@ -5,6 +5,7 @@ import { BRAND_LOGOS } from './brandAssets';
 import { Ctx, INK, MUTED, HAIR, W, H, M, CW, b64, clean, drawFooter, fit, wrap } from './PDFService';
 import { fillPlaceholders, withLockedClauses } from '../lease/defaultClauses';
 import type { LeaseInput } from '../lease/leaseApi';
+import { COND_LABEL, emptyCondition } from '../lease/unitCondition';
 
 const BOTTOM = 112;   // content stops above the footer rule (y = 92)
 const ACCENT = rgb(0.48, 0.24, 0.56);
@@ -71,6 +72,26 @@ export async function generateLeasePDF(l: LeaseInput & { tenantName: string; ten
     for (const ln of body) { need(13); c!.t(ln, M, y, 9.5); y -= 12.5; }
     y -= 6;
   }
+
+  // Schedule 1: unit condition report (always attached; blank cells are filled by hand at handover)
+  const cond = l.condition ?? emptyCondition();
+  need(120); y -= 8;
+  c!.t('SCHEDULE 1 - UNIT CONDITION REPORT', M, y, 11, true, ACCENT); y -= 16;
+  para(`${l.propertyName}, Unit ${l.unitNumber}. Recorded at handover${cond.recordedAt ? ' on ' + longDate(cond.recordedAt) : ''}. Condition: Good / Fair / Poor / N/A. The Tenant may add omissions within 7 days of moving in.`, 8.5, 2);
+  y -= 4;
+  const cx = [M, M + 92, M + 262, M + 322];
+  need(16); for (const [i, h] of ['AREA', 'ITEM', 'CONDITION', 'NOTES'].entries()) c!.t(h, cx[i], y, 7, true, MUTED);
+  y -= 4; c!.line(M, y, W - M); y -= 11;
+  for (const it of cond.items) {
+    need(14);
+    c!.t(fit(f, clean(it.area), 8.5, 86), cx[0], y, 8.5); c!.t(fit(f, clean(it.item), 8.5, 164), cx[1], y, 8.5);
+    c!.t(COND_LABEL[it.condition] ?? '____', cx[2], y, 8.5, it.condition === 'poor'); c!.t(fit(f, clean(it.notes || ''), 8.5, W - M - cx[3]), cx[3], y, 8.5);
+    y -= 12.5;
+  }
+  need(48); y -= 4; c!.line(M, y + 6, W - M);
+  c!.t(`Water meter reading: ${clean(cond.waterMeter) || '__________'}     Electricity meter reading: ${clean(cond.powerMeter) || '__________'}     Keys handed over: ${cond.keys || '____'}`, M, y - 6, 8.5); y -= 20;
+  if (cond.notes) para(`Notes: ${cond.notes}`, 8.5, 2);
+  c!.t('Condition accepted:   Landlord / Agent ____________________     Tenant ____________________', M, y - 2, 8.5, false, MUTED); y -= 26;
 
   // Signatures (kept together)
   need(130); y -= 10;
