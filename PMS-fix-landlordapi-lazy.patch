@@ -1,0 +1,16 @@
+diff --git a/src/services/landlord/landlordApi.ts b/src/services/landlord/landlordApi.ts
+index 2864b53..ce01828 100644
+--- a/src/services/landlord/landlordApi.ts
++++ b/src/services/landlord/landlordApi.ts
+@@ -30,8 +30,9 @@ export interface LandlordRecord {
+   payout: { channel: string; label: string; accountNumber: string; accountName?: string }; settlement: { collectByDay: number; settleWithinDays?: number; settleOnDay?: number };
+   deductions: Deduction[]; feeSplit?: { tenantPct: number; agencyPct: number }; link: string | null; version: number; status: string; startDate: string; termMonths: number; noticeDays: number; notifyPhones: string[]; notifyEmails?: string[];
+ }
+-const fn = callable<Record<string, unknown>, unknown>('pmsLandlord');
+-const run = async <T,>(data: Record<string, unknown>): Promise<T> => (await fn(data)).data as T;
++// Built on first use, NOT at import: this module is now pulled in by AccountingService (early in the sync graph), and callable()
++// needs the Firebase app, which FirebaseSync initialises only after its imports have evaluated.
++const run = async <T,>(data: Record<string, unknown>): Promise<T> => (await callable<Record<string, unknown>, unknown>('pmsLandlord')(data)).data as T;
+ 
+ export const landlordApi = {
+   list: () => run<{ landlords: LandlordRecord[] }>({ op: 'list' }).then((r) => r.landlords),

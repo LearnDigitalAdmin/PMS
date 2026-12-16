@@ -1,0 +1,97 @@
+diff --git a/src/components/auh/AuthWrapper.tsx b/src/components/auh/AuthWrapper.tsx
+index 5f62b11..e19b983 100644
+--- a/src/components/auh/AuthWrapper.tsx
++++ b/src/components/auh/AuthWrapper.tsx
+@@ -7,6 +7,7 @@ import { database } from '../../services/database/Database';
+ import { firebaseSyncService, functions } from '../../services/database/FirebaseSync';
+ import SignInScreen from './SignInScreen';
+ import SignUpScreen from './SignUpScreen';
++import RoleGate from './RoleGate';
+ import type { User, Company, AuthResult } from '../../services/database/Database';
+ import { 
+   getFirestore, 
+@@ -103,6 +104,8 @@ const LoadingSpinner = () => (
+ const AuthWrapperScreen = () => {
+   const [showSignUp, setShowSignUp] = useState(false);
+   const authSectionRef = useRef<HTMLDivElement>(null);
++  // Agents who already chose "I manage properties" skip the picker next time; property owners go to Landlord Watch (its own flag).
++  const [picked, setPicked] = useState<boolean>(() => { try { return localStorage.getItem('pms.entry') === 'manage'; } catch { return false; } });
+ 
+   const goToAuth = (signUp: boolean) => {
+     setShowSignUp(signUp);
+@@ -112,6 +115,19 @@ const AuthWrapperScreen = () => {
+     });
+   };
+ 
++  if (!picked) {
++    return (
++      <RoleGate
++        onManage={(signUp) => {
++          try { localStorage.setItem('pms.entry', 'manage'); } catch { /* ignore */ }
++          setPicked(true);
++          setTimeout(() => goToAuth(signUp), 50);
++        }}
++        onBrowse={() => setPicked(true)}
++      />
++    );
++  }
++
+   return (
+     <div className="force-light bg-gradient-to-br from-blue-600 via-purple-600 to-indigo-800">
+       <MarketingNav
+diff --git a/src/components/auh/RoleGate.tsx b/src/components/auh/RoleGate.tsx
+new file mode 100644
+index 0000000..063e2bc
+--- /dev/null
++++ b/src/components/auh/RoleGate.tsx
+@@ -0,0 +1,50 @@
++import { Building2, Eye, ArrowRight } from 'lucide-react';
++import { enterWatchMode } from '../../watch/session';
++
++interface RoleGateProps {
++  /** Agent / manager path: continue to the normal sign-in (false) or sign-up (true). */
++  onManage: (signUp: boolean) => void;
++  /** "Just looking": show the website without choosing. */
++  onBrowse: () => void;
++}
++
++/** First screen for anyone who is not signed in: pick what you need, with a plain label of who each option is for. */
++export default function RoleGate({ onManage, onBrowse }: RoleGateProps) {
++  return (
++    <div className="force-light flex min-h-screen items-center justify-center bg-gradient-to-br from-blue-600 via-purple-600 to-indigo-800 px-4 py-8">
++      <div className="w-full max-w-xl rounded-3xl bg-white p-6 shadow-2xl sm:p-8">
++        <h1 className="text-center text-2xl font-bold text-gray-900">What do you need today?</h1>
++        <p className="mt-1 text-center text-sm text-gray-500">Pick the one that describes you. You can change it later.</p>
++
++        <div className="mt-6 grid gap-4 sm:grid-cols-2">
++          <section className="flex flex-col rounded-2xl border-2 border-blue-200 bg-blue-50 p-4" aria-labelledby="rg-manage">
++            <span className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-blue-600 text-white"><Building2 className="h-6 w-6" aria-hidden="true" /></span>
++            <span className="mb-1 w-fit rounded-full bg-blue-600 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">Agents &amp; managers</span>
++            <h2 id="rg-manage" className="mt-1 text-lg font-bold text-blue-900">I manage properties</h2>
++            <p className="mt-1 flex-1 text-sm text-blue-900/80">Agents, property managers and landlords who bill tenants and collect rent. This needs an account.</p>
++            <button type="button" onClick={() => onManage(true)} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 font-semibold text-white hover:bg-blue-700">
++              Create account <ArrowRight className="h-4 w-4" aria-hidden="true" />
++            </button>
++            <button type="button" onClick={() => onManage(false)} className="mt-2 w-full rounded-xl border border-blue-300 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-100">
++              I already have an account: Sign in
++            </button>
++          </section>
++
++          <section className="flex flex-col rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-4" aria-labelledby="rg-owner">
++            <span className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white"><Eye className="h-6 w-6" aria-hidden="true" /></span>
++            <span className="mb-1 w-fit rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">Property owners</span>
++            <h2 id="rg-owner" className="mt-1 text-lg font-bold text-emerald-900">I own a property</h2>
++            <p className="mt-1 flex-1 text-sm text-emerald-900/80">Your agent manages it and you want to see rent paid. Landlord Watch: no account, no password, just a code to your phone or email.</p>
++            <button type="button" onClick={enterWatchMode} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 font-semibold text-white hover:bg-emerald-700">
++              Open Landlord Watch <ArrowRight className="h-4 w-4" aria-hidden="true" />
++            </button>
++          </section>
++        </div>
++
++        <button type="button" onClick={onBrowse} className="mt-5 block w-full text-center text-sm font-medium text-gray-500 underline hover:text-gray-700">
++          Just looking? See what Plot Yangu does
++        </button>
++      </div>
++    </div>
++  );
++}

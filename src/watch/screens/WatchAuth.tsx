@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft, Eye, Mail, RefreshCw, Smartphone } from 'lucide-react';
+import { ArrowLeft, Check, Eye, Mail, RefreshCw, Smartphone } from 'lucide-react';
 import { api } from '../api.ts';
 import { checkSafaricomPhone } from '../../utils/safaricom';
 import { Button, InlineError } from '../components/ui.tsx';
@@ -71,6 +71,16 @@ export default function WatchAuth() {
           </div>
         </div>
 
+        <p className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+          <Check className="h-3.5 w-3.5" aria-hidden="true" />{t('auth.badge')}
+        </p>
+        <ol className="mb-5 grid grid-cols-3 gap-2 text-center text-[11px] leading-tight text-ink-muted">
+          {(['auth.step1', 'auth.step2', 'auth.step3'] as const).map((k, i) => (
+            <li key={k} className={`rounded-xl border px-1.5 py-2 ${i === 0 ? 'border-brand-500 bg-surface font-semibold text-ink' : 'border-line'}`}>
+              <span className="mb-1 block text-sm font-bold">{i + 1}</span>{t(k)}
+            </li>
+          ))}
+        </ol>
         <h2 className="text-base font-semibold text-ink">{t('auth.title')}</h2>
         <p className="mb-5 mt-1 text-sm text-ink-muted">{t('auth.subtitle')}</p>
 

@@ -7,6 +7,7 @@ import { database } from '../../services/database/Database';
 import { firebaseSyncService, functions } from '../../services/database/FirebaseSync';
 import SignInScreen from './SignInScreen';
 import SignUpScreen from './SignUpScreen';
+import RoleGate from './RoleGate';
 import type { User, Company, AuthResult } from '../../services/database/Database';
 import { 
   getFirestore, 
@@ -103,6 +104,8 @@ const LoadingSpinner = () => (
 const AuthWrapperScreen = () => {
   const [showSignUp, setShowSignUp] = useState(false);
   const authSectionRef = useRef<HTMLDivElement>(null);
+  // Agents who already chose "I manage properties" skip the picker next time; property owners go to Landlord Watch (its own flag).
+  const [picked, setPicked] = useState<boolean>(() => { try { return localStorage.getItem('pms.entry') === 'manage'; } catch { return false; } });
 
   const goToAuth = (signUp: boolean) => {
     setShowSignUp(signUp);
@@ -111,6 +114,19 @@ const AuthWrapperScreen = () => {
       authSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
     });
   };
+
+  if (!picked) {
+    return (
+      <RoleGate
+        onManage={(signUp) => {
+          try { localStorage.setItem('pms.entry', 'manage'); } catch { /* ignore */ }
+          setPicked(true);
+          setTimeout(() => goToAuth(signUp), 50);
+        }}
+        onBrowse={() => setPicked(true)}
+      />
+    );
+  }
 
   return (
     <div className="force-light bg-gradient-to-br from-blue-600 via-purple-600 to-indigo-800">

@@ -1,0 +1,70 @@
+diff --git a/src/components/auh/RoleGate.tsx b/src/components/auh/RoleGate.tsx
+index 063e2bc..cd0d825 100644
+--- a/src/components/auh/RoleGate.tsx
++++ b/src/components/auh/RoleGate.tsx
+@@ -21,7 +21,7 @@ export default function RoleGate({ onManage, onBrowse }: RoleGateProps) {
+             <span className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-blue-600 text-white"><Building2 className="h-6 w-6" aria-hidden="true" /></span>
+             <span className="mb-1 w-fit rounded-full bg-blue-600 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">Agents &amp; managers</span>
+             <h2 id="rg-manage" className="mt-1 text-lg font-bold text-blue-900">I manage properties</h2>
+-            <p className="mt-1 flex-1 text-sm text-blue-900/80">Agents, property managers and landlords who bill tenants and collect rent. This needs an account.</p>
++            <p className="mt-1 flex-1 text-sm text-blue-900/80">Agents, property managers and landlords who run their own properties on Plot Yangu: billing tenants and collecting rent. This needs an account.</p>
+             <button type="button" onClick={() => onManage(true)} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 font-semibold text-white hover:bg-blue-700">
+               Create account <ArrowRight className="h-4 w-4" aria-hidden="true" />
+             </button>
+@@ -32,9 +32,9 @@ export default function RoleGate({ onManage, onBrowse }: RoleGateProps) {
+ 
+           <section className="flex flex-col rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-4" aria-labelledby="rg-owner">
+             <span className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white"><Eye className="h-6 w-6" aria-hidden="true" /></span>
+-            <span className="mb-1 w-fit rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">Property owners</span>
+-            <h2 id="rg-owner" className="mt-1 text-lg font-bold text-emerald-900">I own a property</h2>
+-            <p className="mt-1 flex-1 text-sm text-emerald-900/80">Your agent manages it and you want to see rent paid. Landlord Watch: no account, no password, just a code to your phone or email.</p>
++            <span className="mb-1 w-fit rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">Landlords with an agent</span>
++            <h2 id="rg-owner" className="mt-1 text-lg font-bold text-emerald-900">An agent manages my property</h2>
++            <p className="mt-1 flex-1 text-sm text-emerald-900/80">You are the landlord and your agent runs your property on Plot Yangu. Landlord Watch shows rent paid and what you will receive. No account, no password: just a code to your phone or email.</p>
+             <button type="button" onClick={enterWatchMode} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 font-semibold text-white hover:bg-emerald-700">
+               Open Landlord Watch <ArrowRight className="h-4 w-4" aria-hidden="true" />
+             </button>
+diff --git a/src/components/auh/SignInScreen.tsx b/src/components/auh/SignInScreen.tsx
+index 175e18a..0885fbd 100644
+--- a/src/components/auh/SignInScreen.tsx
++++ b/src/components/auh/SignInScreen.tsx
+@@ -260,7 +260,7 @@ const SignInScreen: React.FC<SignInScreenProps> = ({ onSwitchToSignUp }) => {
+ 
+             <div className="mt-6 flex items-center gap-3" aria-hidden="true">
+               <div className="h-px flex-1 bg-gray-200" />
+-              <span className="text-xs font-medium uppercase tracking-wide text-gray-400">Property owner?</span>
++              <span className="text-xs font-medium uppercase tracking-wide text-gray-400">Landlord with an agent?</span>
+               <div className="h-px flex-1 bg-gray-200" />
+             </div>
+             <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+@@ -268,7 +268,7 @@ const SignInScreen: React.FC<SignInScreenProps> = ({ onSwitchToSignUp }) => {
+                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white"><Eye className="w-5 h-5" /></span>
+                 <div>
+                   <p className="font-semibold text-emerald-900">Landlord Watch</p>
+-                  <p className="text-sm text-emerald-800">See rent paid on your property. No account or password: just a code sent to your phone or email.</p>
++                  <p className="text-sm text-emerald-800">Your agent manages your property on Plot Yangu? See rent paid and what you will receive. No account or password: just a code sent to your phone or email.</p>
+                 </div>
+               </div>
+               <button
+diff --git a/src/watch/i18n.ts b/src/watch/i18n.ts
+index 926e77b..8601fec 100644
+--- a/src/watch/i18n.ts
++++ b/src/watch/i18n.ts
+@@ -23,7 +23,7 @@ const en = {
+   // auth
+   'auth.title': 'Open Landlord Watch',
+   'auth.subtitle': 'Follow your property: who has paid, what is pending and what you will receive.',
+-  'auth.badge': 'For property owners · No account needed',
++  'auth.badge': 'For landlords with an agent · No account needed',
+   'auth.step1': 'Confirm with a code',
+   'auth.step2': 'Enter your Owner ID',
+   'auth.step3': 'See your payments',
+@@ -319,7 +319,7 @@ const sw: Record<Key, string> = {
+   'auth.noGoogleEmail': 'Nambari inatumwa kwa barua pepe. Hauhitaji akaunti ya Google.',
+   'auth.err.invalid_email': 'Weka barua pepe sahihi, kwa mfano jina@example.com.',
+   'auth.backToPms': 'Mimi ni wakala: rudi kwenye PMS',
+-  'auth.badge': 'Kwa wamiliki wa mali · Huhitaji akaunti',
++  'auth.badge': 'Kwa wenye mali wanaosimamiwa na wakala · Huhitaji akaunti',
+   'auth.step1': 'Thibitisha kwa nambari',
+   'auth.step2': 'Weka Owner ID yako',
+   'auth.step3': 'Ona malipo yako',

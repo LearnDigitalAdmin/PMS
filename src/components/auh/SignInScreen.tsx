@@ -258,22 +258,32 @@ const SignInScreen: React.FC<SignInScreenProps> = ({ onSwitchToSignUp }) => {
               </button>
             </form>
 
-            <div className="mt-6">
+            <div className="mt-6 flex items-center gap-3" aria-hidden="true">
+              <div className="h-px flex-1 bg-gray-200" />
+              <span className="text-xs font-medium uppercase tracking-wide text-gray-400">Landlord with an agent?</span>
+              <div className="h-px flex-1 bg-gray-200" />
+            </div>
+            <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+              <div className="flex items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white"><Eye className="w-5 h-5" /></span>
+                <div>
+                  <p className="font-semibold text-emerald-900">Landlord Watch</p>
+                  <p className="text-sm text-emerald-800">Your agent manages your property on Plot Yangu? See rent paid and what you will receive. No account or password: just a code sent to your phone or email.</p>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={enterWatchMode}
                 disabled={isLoading}
-                className="w-full flex items-center justify-center gap-2 rounded-xl border-2 border-blue-600 px-4 py-3 font-semibold text-blue-700 transition-colors hover:bg-blue-50 disabled:opacity-50"
+                className="mt-3 w-full rounded-xl bg-emerald-600 px-4 py-3 font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
               >
-                <Eye className="w-5 h-5" />
-                Landlord Watch
+                Open Landlord Watch
               </button>
-              <p className="mt-1 text-center text-xs text-gray-500">Property owner? Follow your property with your phone number.</p>
             </div>
 
             <div className="mt-8 text-center">
               <p className="text-gray-600">
-                Don't have an account?{' '}
+                Agent or property manager and don't have an account?{' '}
                 <button
                   onClick={onSwitchToSignUp}
                   disabled={isLoading}
