@@ -1,0 +1,1125 @@
+diff --git a/src/components/billing/FixedFeesEditor.tsx b/src/components/billing/FixedFeesEditor.tsx
+new file mode 100644
+index 0000000..bf897b9
+--- /dev/null
++++ b/src/components/billing/FixedFeesEditor.tsx
+@@ -0,0 +1,37 @@
++import React from 'react';
++import type { FixedFee, PropertyConfig } from '../../services/billing/billing';
++
++const inp = 'w-full px-3 py-2 border border-line rounded-xl text-sm';
++
++/** "Does this property have fixed fees, like garbage collection?" Amount is the monthly total for the whole property. */
++const FixedFeesEditor: React.FC<{ value: PropertyConfig; onChange: (v: PropertyConfig) => void }> = ({ value, onChange }) => {
++  const fees = value.fixedFees;
++  const set = (i: number, p: Partial<FixedFee>) => onChange({ fixedFees: fees.map((f, j) => (j === i ? { ...f, ...p } : f)) });
++  return (
++    <div className="border border-line rounded-2xl p-4">
++      <div className="font-medium text-ink mb-1">Fixed fees (optional)</div>
++      <p className="text-xs text-ink-subtle mb-3">Monthly charges for the whole property, such as garbage collection or security. Enter the total; tenants' shares are worked out for you.</p>
++      {fees.map((f, i) => (
++        <div key={f.id} className="mb-3 p-3 bg-surface-muted rounded-xl space-y-2">
++          <div className="flex gap-2">
++            <input className={inp} placeholder="e.g. Garbage collection" value={f.name} onChange={(e) => set(i, { name: e.target.value })} />
++            <input className={`${inp} w-32`} type="number" min={0} placeholder="KES / month" value={f.amount || ''} onChange={(e) => set(i, { amount: Math.round(Number(e.target.value) || 0) })} />
++            <button type="button" className="px-2 text-red-600" onClick={() => onChange({ fixedFees: fees.filter((_, j) => j !== i) })}>×</button>
++          </div>
++          <div className="grid grid-cols-2 gap-2">
++            <label className="text-xs text-ink-soft">Who pays it?
++              <select className={inp} value={f.payer} onChange={(e) => set(i, { payer: e.target.value as FixedFee['payer'] })}><option value="tenant">Tenants (added to their invoice)</option><option value="landlord">Landlord (shown on the statement)</option></select>
++            </label>
++            {f.payer === 'tenant' && (
++              <label className="text-xs text-ink-soft">If fewer tenants than units, the shortfall is paid by
++                <select className={inp} value={f.shortfall} onChange={(e) => set(i, { shortfall: e.target.value as FixedFee['shortfall'] })}><option value="landlord">The landlord</option><option value="tenant">The tenants (each share goes up)</option></select>
++              </label>
++            )}
++          </div>
++        </div>
++      ))}
++      <button type="button" className="text-sm text-blue-600" onClick={() => onChange({ fixedFees: [...fees, { id: `f${Date.now().toString(36)}`, name: '', amount: 0, payer: 'tenant', shortfall: 'landlord' }] })}>+ Add a fixed fee</button>
++    </div>
++  );
++};
++export default FixedFeesEditor;
+diff --git a/src/components/billing/UnitBillingModal.tsx b/src/components/billing/UnitBillingModal.tsx
+new file mode 100644
+index 0000000..3d87ad7
+--- /dev/null
++++ b/src/components/billing/UnitBillingModal.tsx
+@@ -0,0 +1,77 @@
++import React, { useEffect, useState } from 'react';
++import { X } from 'lucide-react';
++import { database, type Unit } from '../../services/database/Database';
++import { UNIT_CONDITIONS, unitSizeLabel, type UnitCondition } from '../../services/database/Units';
++import { emptyUnitConfig, type MeterConfig, type UnitConfig } from '../../services/billing/billing';
++
++const inp = 'w-full px-2 py-1.5 border border-line rounded-lg text-sm';
++const num = (s: string) => (s === '' ? 0 : Math.max(0, Number(s) || 0));
++
++const MeterRow: React.FC<{ label: string; m: MeterConfig; onChange: (m: MeterConfig) => void; standing?: boolean }> = ({ label, m, onChange, standing }) => (
++  <div className="text-xs">
++    <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={m.has} onChange={(e) => onChange({ ...m, has: e.target.checked })} /> {label} meter</label>
++    {m.has && (
++      <div className="grid grid-cols-3 gap-2 mt-1">
++        <label>Current reading<input className={inp} type="number" min={0} value={m.reading || ''} onChange={(e) => onChange({ ...m, reading: num(e.target.value) })} /></label>
++        <label>Price per unit (KES)<input className={inp} type="number" min={0} value={m.price || ''} onChange={(e) => onChange({ ...m, price: num(e.target.value) })} /></label>
++        {standing && <label>Standing fee (KES)<input className={inp} type="number" min={0} value={m.standing || ''} onChange={(e) => onChange({ ...m, standing: num(e.target.value) })} /></label>}
++      </div>
++    )}
++  </div>
++);
++
++/** Unit billing set-up: condition, water/power meters (reading, price, standing fee) and unit fixed fees. Skippable and editable any time. */
++const UnitBillingModal: React.FC<{ propertyId: number; propertyName: string; onClose: () => void }> = ({ propertyId, propertyName, onClose }) => {
++  const [units, setUnits] = useState<Unit[]>([]);
++  const [cfg, setCfg] = useState<Record<number, UnitConfig>>({});
++  const [cond, setCond] = useState<Record<number, UnitCondition>>({});
++  const [busy, setBusy] = useState(false);
++  const [err, setErr] = useState('');
++
++  useEffect(() => {
++    void (async () => {
++      const us = await database.getUnitsByProperty(propertyId);
++      setUnits(us); setCfg(Object.fromEntries(us.map((u) => [u.id, u.config ?? emptyUnitConfig()]))); setCond(Object.fromEntries(us.map((u) => [u.id, u.condition])));
++    })();
++  }, [propertyId]);
++
++  const up = (id: number, p: Partial<UnitConfig>) => setCfg((c) => ({ ...c, [id]: { ...c[id], ...p } }));
++  const save = async (skipMeters: boolean) => {
++    setBusy(true); setErr('');
++    try {
++      for (const u of units) {
++        const c = cfg[u.id] ?? emptyUnitConfig();
++        // A unit with a meter must have its reading: required unless the agent chose "skip for now".
++        if (!skipMeters) for (const [k, m] of [['Water', c.water], ['Power', c.power]] as const) if (m.has && !(m.reading >= 0 && m.price > 0)) throw new Error(`${u.unitNumber}: ${k} meter needs a reading and a price per unit (or untick it / skip for now).`);
++        await database.updateUnit(u.id, { condition: cond[u.id], config: { ...c, billingSetUp: skipMeters ? c.billingSetUp : true } });
++      }
++      onClose();
++    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
++  };
++
++  return (
++    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3" onClick={onClose}>
++      <div className="bg-white rounded-2xl w-full max-w-3xl max-h-[92vh] overflow-y-auto p-5" onClick={(e) => e.stopPropagation()}>
++        <div className="flex justify-between items-center mb-1"><h2 className="font-semibold">Unit billing &amp; condition · {propertyName}</h2><button onClick={onClose}><X size={18} /></button></div>
++        <p className="text-xs text-ink-subtle mb-3">Set each unit's condition (the lease report is filled from it), meters, prices and fixed fees. Invoices and leases then fill themselves in. You can skip now and edit later from the property page.</p>
++        {units.map((u) => {
++          const c = cfg[u.id] ?? emptyUnitConfig();
++          return (
++            <div key={u.id} className="border border-line rounded-xl p-3 mb-3 space-y-2">
++              <div className="flex items-center justify-between"><b className="text-sm">{u.unitNumber} <span className="font-normal text-ink-subtle">{unitSizeLabel(u.unitSize)}</span></b>
++                <select className="border rounded-lg px-2 py-1 text-sm" value={cond[u.id] ?? 'maintained'} onChange={(e) => setCond({ ...cond, [u.id]: e.target.value as UnitCondition })}>{UNIT_CONDITIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select></div>
++              <MeterRow label="Water" m={c.water} standing onChange={(m) => up(u.id, { water: m })} />
++              <MeterRow label="Power" m={c.power} onChange={(m) => up(u.id, { power: m })} />
++              <div className="text-xs">Unit fixed fees (e.g. unit security)
++                {c.fees.map((f, i) => (<div key={i} className="flex gap-2 mt-1"><input className={inp} placeholder="Name" value={f.name} onChange={(e) => up(u.id, { fees: c.fees.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} /><input className={`${inp} w-28`} type="number" min={0} value={f.amount || ''} onChange={(e) => up(u.id, { fees: c.fees.map((x, j) => (j === i ? { ...x, amount: Math.round(num(e.target.value)) } : x)) })} /><button className="text-red-600" onClick={() => up(u.id, { fees: c.fees.filter((_, j) => j !== i) })}>×</button></div>))}
++                <button className="block text-blue-600 mt-1" onClick={() => up(u.id, { fees: [...c.fees, { name: '', amount: 0 }] })}>+ Add fee</button></div>
++            </div>
++          );
++        })}
++        {err && <p className="text-sm text-red-600 mb-2">{err}</p>}
++        <div className="flex gap-2"><button className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white disabled:opacity-50" disabled={busy} onClick={() => save(false)}>{busy ? 'Saving…' : 'Save'}</button><button className="px-4 py-2.5 rounded-xl border border-line" disabled={busy} onClick={() => save(true)}>Skip meters for now</button></div>
++      </div>
++    </div>
++  );
++};
++export default UnitBillingModal;
+diff --git a/src/pages/invoices/AddInvoice.tsx b/src/pages/invoices/AddInvoice.tsx
+index dc9a824..1fa7748 100644
+--- a/src/pages/invoices/AddInvoice.tsx
++++ b/src/pages/invoices/AddInvoice.tsx
+@@ -1,3 +1,4 @@
++import { defaultDueDate, describeLines, emptyUnitConfig, otherChargeLines, sumLines } from '../../services/billing/billing';
+ import React, { useState, useEffect } from 'react';
+ import { firebaseSyncService } from '../../services/database/FirebaseSync';
+ import { ChevronLeft, ChevronRight, Check, Calculator, Calendar, Zap, Droplets, FileText, Save, AlertCircle, Info, CreditCard, Users, Settings } from 'lucide-react';
+@@ -116,6 +117,19 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
+   const [saveError, setSaveError] = useState('');
+   const oneOff = kind !== 'monthly';
+   const [rentSettlement, setRentSettlement] = useState<Settlement>('commission');
++  const [dueEdited, setDueEdited] = useState(false);
++  const [bulkReadings, setBulkReadings] = useState<Record<number, { water?: number; power?: number }>>({});
++  const [meteredTenants, setMeteredTenants] = useState<{ id: number; name: string; unit: string; water?: number; power?: number }[]>([]);
++  // Due date follows the billing month (the 5th) until the user edits it.
++  useEffect(() => { if (!invoiceId && !dueEdited && formData.billingMonth) setFormData(prev => ({ ...prev, dueDate: defaultDueDate(prev.billingMonth) })); }, [formData.billingMonth, dueEdited, invoiceId]);
++  // Bulk: metered units need this month's reading.
++  useEffect(() => {
++    if (formData.tenantId !== ALL_TENANTS_ID || !formData.propertyId) { setMeteredTenants([]); return; }
++    void (async () => {
++      const [ts, us] = await Promise.all([database.getTenantsByProperty(formData.propertyId), database.getUnitsByProperty(formData.propertyId)]);
++      setMeteredTenants(ts.filter(t => t.isActive).flatMap(t => { const c = us.find(u => u.id === t.unitId)?.config; return c && (c.water.has || c.power.has) ? [{ id: t.id, name: t.name, unit: t.unitNumber || '', water: c.water.has ? c.water.reading : undefined, power: c.power.has ? c.power.reading : undefined }] : []; }));
++    })();
++  }, [formData.tenantId, formData.propertyId]);
+   const [otherSettlement, setOtherSettlement] = useState<Settlement | ''>('');
+   const rentSettlementField = (
+     <label className="block text-sm font-medium text-ink-soft">
+@@ -222,13 +236,8 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
+           await loadInvoiceForEditing(invoice);
+         }
+       } else {
+-        // Set default due date (30 days from now)
+-        const dueDate = new Date();
+-        dueDate.setDate(dueDate.getDate() + 30);
+-        setFormData(prev => ({
+-          ...prev,
+-          dueDate: dueDate.toISOString().slice(0, 10)
+-        }));
++        // Prepaid: January's invoice is due on 5 January (editable). 5 days after that is grace, then default.
++        setFormData(prev => ({ ...prev, dueDate: defaultDueDate(prev.billingMonth || new Date().toISOString().slice(0, 7)) }));
+       }
+     } catch (error) {
+       console.error('Error loading initial data:', error);
+@@ -317,7 +326,8 @@ const handleSave = async () => {
+         dueDate: formData.dueDate,
+         otherCharges: formData.otherCharges,
+         otherChargesDescription: formData.otherChargesDescription,
+-        otherSettlement: otherSettlement || null
++        otherSettlement: otherSettlement || null,
++        readings: bulkReadings
+       });
+ 
+       if (result.created.length === 0 && result.skipped.length > 0) {
+@@ -395,6 +405,7 @@ const handleSave = async () => {
+       savedInvoice = await database.getInvoiceById(invoiceId) as Invoice;
+     } else {
+       savedInvoice = await database.createInvoice(invoiceData);
++      await database.rollMeterReadings(formData.tenantId, invoiceData.waterCurrentReading, invoiceData.powerCurrentReading);
+     }
+ 
+     // Call onSave if provided, otherwise navigate back to invoices
+@@ -452,11 +463,29 @@ const handleSave = async () => {
+           waterStandingFee: lastInvoice.waterStandingFee || prev.waterStandingFee
+         }));
+       }
++      await applyUnitBilling();
+     } catch (error) {
+       console.error('Error loading previous readings:', error);
+     }
+   };
+ 
++  /** Fill prices, standing fee, previous readings and the fixed-fee charges from the tenant's unit + the property (nothing to type per tenant). */
++  const applyUnitBilling = async () => {
++    const tenant = await database.getTenantById(formData.tenantId);
++    if (!tenant?.unitId) return;
++    const [unit, prop, units] = await Promise.all([database.getUnitById(tenant.unitId), database.getPropertyById(formData.propertyId), database.getUnitsByProperty(formData.propertyId)]);
++    if (!unit || !prop) return;
++    const cfg = unit.config ?? emptyUnitConfig();
++    const lines = otherChargeLines(cfg, prop.config?.fixedFees ?? [], units.length, units.filter(u => u.status === 'occupied').length);
++    setFormData(prev => ({
++      ...prev,
++      ...(cfg.water.has ? { waterPreviousReading: cfg.water.reading, waterUnitPrice: cfg.water.price, waterStandingFee: cfg.water.standing, includeWaterStanding: cfg.water.standing > 0 } : {}),
++      ...(cfg.power.has ? { includePower: true, powerPreviousReading: cfg.power.reading, powerUnitPrice: cfg.power.price } : {}),
++      ...(lines.length ? { otherCharges: sumLines(lines), otherChargesDescription: describeLines(lines) } : {})
++    }));
++    if (lines.length) setOtherSettlement(prev => prev || 'agency');   // fixed-fee money is a pass-through the agent pays to the vendor
++  };
++
+   const getPreviousMonth = (monthString: string) => {
+     const date = new Date(monthString + '-01');
+     date.setMonth(date.getMonth() - 1);
+@@ -465,11 +494,11 @@ const handleSave = async () => {
+ 
+   const calculateTotals = () => {
+     const waterConsumption = Math.max(0, formData.waterCurrentReading - formData.waterPreviousReading);
+-    const waterAmount = (waterConsumption * formData.waterUnitPrice) + 
++    const waterAmount = Math.round(waterConsumption * formData.waterUnitPrice) +
+                        (formData.includeWaterStanding ? formData.waterStandingFee : 0);
+     
+     const powerConsumption = Math.max(0, formData.powerCurrentReading - formData.powerPreviousReading);
+-    const powerAmount = formData.includePower ? (powerConsumption * formData.powerUnitPrice) : 0;
++    const powerAmount = formData.includePower ? Math.round(powerConsumption * formData.powerUnitPrice) : 0;
+     
+     const totalAmount = formData.rentAmount + waterAmount + powerAmount + formData.otherCharges;
+     
+@@ -641,15 +670,30 @@ const handleSave = async () => {
+                   <div>
+                     <h4 className="font-medium text-purple-900 dark:text-purple-300 mb-1">Creating invoices for all tenants</h4>
+                     <p className="text-purple-700 dark:text-purple-300 text-sm">
+-                      One invoice will be generated per active tenant. Each invoice uses that tenant's own rent
+-                      amount — water and power metering are skipped. Tenants who already have an invoice for
+-                      this billing month will be skipped automatically.
++                      One invoice is generated per active tenant from the unit's own set-up: rent, water/power prices and
++                      standing fees, and fixed fees (unit and property) are filled in for you. Enter this month's meter
++                      readings below for metered units; a unit without a reading is billed no consumption. Tenants who
++                      already have an invoice for this billing month are skipped.
+                     </p>
+                   </div>
+                 </div>
+               </div>
+             )}
+ 
++            {isBulkMode && meteredTenants.length > 0 && (
++              <div className="border border-line rounded-lg p-3">
++                <h4 className="font-medium text-sm mb-2">Meter readings for {formData.billingMonth}</h4>
++                <div className="grid grid-cols-[1fr_110px_110px] gap-2 text-xs text-ink-subtle mb-1"><span>Tenant / unit</span><span>Water (last)</span><span>Power (last)</span></div>
++                {meteredTenants.map((t) => (
++                  <div key={t.id} className="grid grid-cols-[1fr_110px_110px] gap-2 items-center mb-1.5">
++                    <span className="text-sm truncate">{t.name} <span className="text-ink-subtle">{t.unit}</span></span>
++                    {t.water !== undefined ? <input type="number" min={t.water} className="px-2 py-1.5 border border-line rounded-lg text-sm" placeholder={String(t.water)} value={bulkReadings[t.id]?.water ?? ''} onChange={(e) => setBulkReadings(r => ({ ...r, [t.id]: { ...r[t.id], water: e.target.value === '' ? undefined : Number(e.target.value) } }))} /> : <span className="text-xs text-ink-subtle">-</span>}
++                    {t.power !== undefined ? <input type="number" min={t.power} className="px-2 py-1.5 border border-line rounded-lg text-sm" placeholder={String(t.power)} value={bulkReadings[t.id]?.power ?? ''} onChange={(e) => setBulkReadings(r => ({ ...r, [t.id]: { ...r[t.id], power: e.target.value === '' ? undefined : Number(e.target.value) } }))} /> : <span className="text-xs text-ink-subtle">-</span>}
++                  </div>
++                ))}
++              </div>
++            )}
++
+             {oneOff && (
+               <>
+                 <label className="block text-sm font-medium text-ink-soft">
+@@ -668,7 +712,7 @@ const handleSave = async () => {
+                 {errors.otherCharges && <p className="text-red-500 text-sm">{errors.otherCharges}</p>}
+                 <label className="block text-sm font-medium text-ink-soft">
+                   Due Date *
+-                  <input type="date" value={formData.dueDate} onChange={(e) => updateFormData('dueDate', e.target.value)}
++                  <input type="date" value={formData.dueDate} onChange={(e) => { setDueEdited(true); updateFormData('dueDate', e.target.value); }}
+                     className="mt-2 w-full px-3 py-2 border border-line-strong rounded-lg" />
+                 </label>
+                 {errors.dueDate && <p className="text-red-500 text-sm">{errors.dueDate}</p>}
+@@ -1109,7 +1153,7 @@ const handleSave = async () => {
+                 <input
+                   type="date"
+                   value={formData.dueDate}
+-                  onChange={(e) => updateFormData('dueDate', e.target.value)}
++                  onChange={(e) => { setDueEdited(true); updateFormData('dueDate', e.target.value); }}
+                   className={`w-full pl-10 pr-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
+                     errors.dueDate ? 'border-red-500' : 'border-line-strong'
+                   }`}
+diff --git a/src/pages/invoices/Invoices.tsx b/src/pages/invoices/Invoices.tsx
+index 8eb55b4..4170294 100644
+--- a/src/pages/invoices/Invoices.tsx
++++ b/src/pages/invoices/Invoices.tsx
+@@ -25,7 +25,7 @@ import { isInvoicePaid, requestReceiptForPaidInvoice } from '../../services/pdf/
+ import AddInvoice from './AddInvoice';
+ import AnInvoice from './AnInvoice';
+ import TrialStatsBanner from '../../components/ui/TrialStatsBanner';
+-import { invoiceStatus, invoiceBalance, isInvoiceOverdue } from '../../utils/InvoiceStatus';
++import { invoiceStatus, invoiceBalance, isInvoiceOverdue, isInvoiceInDefault } from '../../utils/InvoiceStatus';
+ 
+ interface InvoicesProps {
+   onNavigate?: (page: string, params?: any) => void;
+@@ -434,7 +434,8 @@ const handleShareOption = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary
+   const getStatusText = (invoice: InvoiceWithDetails) => {
+     if (invoice.isPaid) return 'Paid';
+     const partial = invoiceStatus(invoice) === 'partial';
+-    if (isInvoiceOverdue(invoice)) return partial ? 'Partial · Overdue' : 'Overdue';
++    if (isInvoiceInDefault(invoice)) return partial ? 'Partial · In default' : 'In default';
++    if (isInvoiceOverdue(invoice)) return partial ? 'Partial · Grace period' : 'Grace period';
+     return partial ? 'Partial' : 'Pending';
+   };
+ 
+diff --git a/src/pages/leases/Leases.tsx b/src/pages/leases/Leases.tsx
+index 0a5d52f..d64af68 100644
+--- a/src/pages/leases/Leases.tsx
++++ b/src/pages/leases/Leases.tsx
+@@ -1,6 +1,7 @@
+ // Leases: list, create/edit (clauses can be edited, removed or added), issue (PDF + SMS link) and tenant requests (renew / extend).
++import { leaseExtrasForUnit } from '../../services/lease/unitExtras';
+ import { emptyCondition, type Cond } from '../../services/lease/unitCondition';
+-import React, { useMemo, useState } from 'react';
++import React, { useMemo, useState, useEffect } from 'react';
+ import { Link } from 'react-router-dom';
+ import { FileSignature } from 'lucide-react';
+ import PageHeader from '../../components/ui/PageHeader';
+@@ -34,6 +35,11 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
+   const tenant = tenants?.find((t) => String(t.id) === String(f.tenantId));
+   const pickTenant = (id: string) => { const t = tenants?.find((x) => String(x.id) === id); if (!t) return; setF((x) => ({ ...x, tenantId: t.id, propertyId: t.propertyId, propertyName: t.propertyName, unitNumber: t.unit, rent: t.rent, deposit: x.deposit || t.rent, premises: x.premises || t.propertyName, tenantIdNo: t.nationalId ?? x.tenantIdNo })); };
+   const name = initial.tenantName || tenant?.name || '';
++  // New lease: the unit's condition status ticks the condition report and its rates/fees fill the charges sentence.
++  useEffect(() => {
++    if (initial.id || !f.propertyId || !f.unitNumber) return;
++    void leaseExtrasForUnit(Number(f.propertyId), f.unitNumber).then((ex) => { if (ex) setF((x) => ({ ...x, condition: ex.condition, charges: ex.charges })); });
++  }, [initial.id, f.propertyId, f.unitNumber]);
+   const ready = f.tenantId !== '' && f.landlordName.trim() && f.endDate > f.startDate && f.rent > 0;
+ 
+   const save = async () => { localStorage.setItem('lease.landlordName', f.landlordName); return (await leaseApi.save(f)).id; };
+diff --git a/src/pages/properties/Properties.tsx b/src/pages/properties/Properties.tsx
+index c2b07ff..81f2783 100644
+--- a/src/pages/properties/Properties.tsx
++++ b/src/pages/properties/Properties.tsx
+@@ -1,3 +1,6 @@
++import UnitBillingModal from '../../components/billing/UnitBillingModal';
++import FixedFeesEditor from '../../components/billing/FixedFeesEditor';
++import type { PropertyConfig } from '../../services/billing/billing';
+ import React, { useState, useEffect } from 'react';
+ import { formatKES } from '../../utils/FormatUtils';
+ import LandlordPanel from '../../components/landlord/LandlordPanel';
+@@ -57,6 +60,7 @@ interface PropertyFormData {
+   description: string;
+   agentCommissionRate: number;
+   ownerPhone: string;
++  config?: PropertyConfig;
+ }
+ 
+ const Property: React.FC<PropertyProps> = ({ 
+@@ -78,6 +82,7 @@ const Property: React.FC<PropertyProps> = ({
+   const [selectedYear] = useState<number>(() => new Date().getFullYear());
+   const [showEditModal, setShowEditModal] = useState(false);
+   const [showLandlord, setShowLandlord] = useState(false);
++  const [showUnitBilling, setShowUnitBilling] = useState(false);
+   const { accountType: sessionAccountType } = useSession();
+   const [showDiscardDialog, setShowDiscardDialog] = useState(false);
+   const [formData, setFormData] = useState<PropertyFormData>({
+@@ -184,7 +189,8 @@ const Property: React.FC<PropertyProps> = ({
+         address: property.address || '',
+         description: property.description || '',
+         agentCommissionRate: property.agentCommissionRate,
+-        ownerPhone: property.ownerPhone || ''
++        ownerPhone: property.ownerPhone || '',
++        config: property.config ?? { fixedFees: [] }
+       });
+     }
+     setFormErrors({});
+@@ -219,7 +225,8 @@ const Property: React.FC<PropertyProps> = ({
+         address: formData.address.trim() || undefined,
+         description: formData.description.trim() || undefined,
+         agentCommissionRate: formData.agentCommissionRate,
+-        ownerPhone: formData.ownerPhone
++        ownerPhone: formData.ownerPhone,
++        config: formData.config ?? { fixedFees: [] }
+       });
+ 
+       await loadPropertyData();
+@@ -386,6 +393,9 @@ return (
+                 <ClipboardList className="w-4 h-4 mr-2" />
+                 Sheet
+               </button>
++              {property && property.billingMode !== 'rent_only' && (
++                <button onClick={() => setShowUnitBilling(true)} className="inline-flex items-center px-4 py-2 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted">Unit billing</button>
++              )}
+               {sessionAccountType === 'agency' && property && (
+                 <button onClick={() => setShowLandlord(true)} className="inline-flex items-center px-4 py-2 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted">Landlord</button>
+               )}
+@@ -775,6 +785,8 @@ return (
+                 )}
+               </div>
+ 
++              <FixedFeesEditor value={formData.config ?? { fixedFees: [] }} onChange={(config) => setFormData({ ...formData, config })} />
++
+               <div>
+                 <label className="block text-sm font-medium text-ink-soft mb-2">
+                   Owner Phone (Safaricom) *
+@@ -946,6 +958,7 @@ return (
+         recipients={property?.tenants?.map(t => ({ id: t.id, name: t.name, phone: t.phone })) ?? []}
+         senderSignature={senderSignature}
+       />
++      {showUnitBilling && property && <UnitBillingModal propertyId={propertyId} propertyName={property.name} onClose={() => { setShowUnitBilling(false); void loadPropertyData(); }} />}
+       {showLandlord && property && (
+         <LandlordPanel propertyId={propertyId} propertyName={property.name} brand={brandForAgreement()} onClose={() => setShowLandlord(false)} />
+       )}
+diff --git a/src/pages/properties/PropertyList.tsx b/src/pages/properties/PropertyList.tsx
+index a8b9efe..addbd1b 100644
+--- a/src/pages/properties/PropertyList.tsx
++++ b/src/pages/properties/PropertyList.tsx
+@@ -1,3 +1,4 @@
++import UnitBillingModal from '../../components/billing/UnitBillingModal';
+ import { isEnterpriseTier } from '../../services/tier';
+ import PageHeader, { HeaderAction } from '../../components/ui/PageHeader';
+ import { formatKES } from '../../utils/FormatUtils';
+@@ -50,6 +51,7 @@ interface PropertyFormData {
+   billingMode: 'rent_only' | 'full';
+   ownerPhone: string;
+   ownerEmail: string;
++  config?: import("../../services/billing/billing").PropertyConfig;
+   officeId?: string;
+ }
+ 
+@@ -93,12 +95,14 @@ const Properties: React.FC<PropertyListProps> = ({
+     companyId: undefined,
+     billingMode: 'full',
+     ownerPhone: '',
+-    ownerEmail: ''
++    ownerEmail: '',
++    config: { fixedFees: [] }
+   });
+   const [formErrors, setFormErrors] = useState<Partial<PropertyFormData>>({});
+   const [unitSpecs, setUnitSpecs] = useState<UnitSpec[]>([newUnitSpec()]);
+   const [unitError, setUnitError] = useState('');
+   const [landlord, setLandlord] = useState<LandlordDraft>(emptyLandlord());
++  const [setupProp, setSetupProp] = useState<{ id: number; name: string } | null>(null);
+   const [landlordInternal, setLandlordInternal] = useState(false);
+   useEffect(() => { if (accountType === 'agency') void landlordApi.caps().then(setLandlordInternal); }, [accountType]);
+   
+@@ -215,7 +219,8 @@ const Properties: React.FC<PropertyListProps> = ({
+       companyId: undefined,
+       billingMode: 'full',
+       ownerPhone: '',
+-      ownerEmail: ''
++      ownerEmail: '',
++      config: { fixedFees: [] }
+     });
+     setFormErrors({});
+     setUnitSpecs([newUnitSpec()]);
+@@ -312,6 +317,7 @@ const Properties: React.FC<PropertyListProps> = ({
+         billingMode: formData.billingMode,
+         ownerPhone: formData.ownerPhone,
+         ownerEmail: formData.ownerEmail.trim(),
++        config: formData.config ?? { fixedFees: [] },
+         officeId: formData.officeId ?? headerOfficeId ?? undefined
+       };
+ 
+@@ -329,6 +335,8 @@ const Properties: React.FC<PropertyListProps> = ({
+       await loadProperties();
+       setShowAddModal(false);
+       setLandlord(emptyLandlord());
++      // Itemised properties: set up each unit's condition, meters and fees right away (skippable, editable later).
++      if (formData.billingMode !== 'rent_only' && created?.id != null) setSetupProp({ id: created.id, name: propertyInput.name });
+       console.log('Property created successfully', propertyInput);
+       resetForm();
+     } catch (error) {
+@@ -356,7 +364,8 @@ const Properties: React.FC<PropertyListProps> = ({
+         maxUnits: formData.maxUnits,
+         billingMode: formData.billingMode,
+         ownerPhone: formData.ownerPhone,
+-        ownerEmail: formData.ownerEmail.trim()
++        ownerEmail: formData.ownerEmail.trim(),
++        config: formData.config ?? { fixedFees: [] }
+       });
+       if (extraUnits.length) {
+         await database.createUnitsFromSpecs(selectedProperty.id, extraUnits);
+@@ -398,7 +407,8 @@ const Properties: React.FC<PropertyListProps> = ({
+       companyId: property.companyId,
+       billingMode: property.billingMode || 'full',
+       ownerPhone: property.ownerPhone || '',
+-      ownerEmail: property.ownerEmail || ''
++      ownerEmail: property.ownerEmail || '',
++      config: property.config ?? { fixedFees: [] }
+     });
+     setUnitSpecs([newUnitSpec()]);
+     setUnitError('');
+@@ -860,6 +870,7 @@ const Properties: React.FC<PropertyListProps> = ({
+       )}
+ 
+       {/* Property Form Modals */}
++      {setupProp && <UnitBillingModal propertyId={setupProp.id} propertyName={setupProp.name} onClose={() => setSetupProp(null)} />}
+       <PropertyModal
+         isOpen={showAddModal}
+         onClose={handleCloseAddModal}
+diff --git a/src/pages/properties/PropertyModal.tsx b/src/pages/properties/PropertyModal.tsx
+index 0aba5bc..ed816a5 100644
+--- a/src/pages/properties/PropertyModal.tsx
++++ b/src/pages/properties/PropertyModal.tsx
+@@ -1,3 +1,5 @@
++import FixedFeesEditor from '../../components/billing/FixedFeesEditor';
++import type { PropertyConfig } from '../../services/billing/billing';
+ import React, { memo } from 'react';
+ import { X, ImageIcon } from 'lucide-react';
+ import UnitsBuilder from './UnitsBuilder';
+@@ -17,6 +19,7 @@ interface PropertyFormData {
+   ownerPhone: string;
+   ownerEmail: string;
+   officeId?: string;
++  config?: PropertyConfig;
+ }
+ 
+ interface PropertyModalProps {
+@@ -117,6 +120,9 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
+             </div>
+           )}
+ 
++          {/* Fixed fees sit at the top: they decide what every unit's invoice and the landlord statement show */}
++          <FixedFeesEditor value={formData.config ?? { fixedFees: [] }} onChange={(config) => setFormData({ ...formData, config })} />
++
+           {/* Property Name */}
+           <div>
+             <label className="block text-sm font-medium text-ink-soft mb-2">
+diff --git a/src/services/billing/billing.ts b/src/services/billing/billing.ts
+new file mode 100644
+index 0000000..2eeb319
+--- /dev/null
++++ b/src/services/billing/billing.ts
+@@ -0,0 +1,81 @@
++// Per-unit billing set-up and property fixed fees. Everything here is whole shillings (no decimals) and pure, so the invoice form,
++// the bulk generator, the lease and the landlord statement all use the same numbers.
++import type { UnitCondition } from '../database/Units';
++
++export interface MeterConfig { has: boolean; /** last reading on the meter (becomes "previous" on the next invoice) */ reading: number; /** KES per unit */ price: number; /** monthly standing fee */ standing: number }
++export interface UnitFee { name: string; amount: number }
++export interface UnitConfig { water: MeterConfig; power: MeterConfig; fees: UnitFee[]; /** false until the agent answered the meter question (or skipped it) */ billingSetUp: boolean }
++
++export type FeePayer = 'tenant' | 'landlord';
++/** Property-level fixed fee, e.g. garbage collection KES 1,000 a month for the whole property. */
++export interface FixedFee {
++  id: string; name: string; /** total per month for the property */ amount: number;
++  /** who ultimately pays it */ payer: FeePayer;
++  /** payer = tenant only: when fewer tenants than units share it, who covers the gap? landlord = each unit pays total/units and the landlord bears the rest;
++   *  tenant = the occupied units share the whole amount (total/occupied) */
++  shortfall: 'landlord' | 'tenant';
++}
++export interface PropertyConfig { fixedFees: FixedFee[] }
++
++const meter = (m?: Partial<MeterConfig>): MeterConfig => ({ has: !!m?.has, reading: Math.max(0, Number(m?.reading) || 0), price: Math.max(0, Number(m?.price) || 0), standing: Math.max(0, Number(m?.standing) || 0) });
++export const emptyUnitConfig = (): UnitConfig => ({ water: meter(), power: meter(), fees: [], billingSetUp: false });
++export function parseUnitConfig(v: unknown): UnitConfig {
++  try {
++    const o = (typeof v === 'string' ? JSON.parse(v) : v) as Partial<UnitConfig> | null; if (!o || typeof o !== 'object') return emptyUnitConfig();
++    return { water: meter(o.water), power: meter(o.power), billingSetUp: !!o.billingSetUp, fees: (Array.isArray(o.fees) ? o.fees : []).map((f) => ({ name: String(f?.name ?? '').slice(0, 60), amount: Math.max(0, Math.round(Number(f?.amount) || 0)) })).filter((f) => f.name && f.amount > 0) };
++  } catch { return emptyUnitConfig(); }
++}
++export function parsePropertyConfig(v: unknown): PropertyConfig {
++  try {
++    const o = (typeof v === 'string' ? JSON.parse(v) : v) as Partial<PropertyConfig> | null; if (!o || typeof o !== 'object') return { fixedFees: [] };
++    return { fixedFees: (Array.isArray(o.fixedFees) ? o.fixedFees : []).map((f, i) => ({ id: String(f?.id || `f${i + 1}`), name: String(f?.name ?? '').slice(0, 60), amount: Math.max(0, Math.round(Number(f?.amount) || 0)), payer: f?.payer === 'landlord' ? 'landlord' as const : 'tenant' as const, shortfall: f?.shortfall === 'tenant' ? 'tenant' as const : 'landlord' as const })).filter((f) => f.name && f.amount > 0) };
++  } catch { return { fixedFees: [] }; }
++}
++export const stringifyConfig = (c: UnitConfig | PropertyConfig | null | undefined): string | null => (c ? JSON.stringify(c) : null);
++
++/**
++ * What each unit pays toward a property fixed fee, and what the landlord bears.
++ * payer landlord                : tenants pay nothing, landlord bears the whole amount.
++ * payer tenant, shortfall landlord: every unit's share is total/units (rounded up); empty units' shares are the landlord's.
++ * payer tenant, shortfall tenant  : the occupied units share it all, total/occupied (rounded up).
++ */
++export function feeShare(fee: FixedFee, totalUnits: number, occupiedUnits: number): { perTenant: number; landlordBears: number } {
++  const units = Math.max(1, totalUnits), occ = Math.max(0, Math.min(occupiedUnits, units));
++  if (fee.payer === 'landlord') return { perTenant: 0, landlordBears: fee.amount };
++  const per = Math.ceil(fee.amount / (fee.shortfall === 'tenant' ? Math.max(1, occ) : units));
++  return { perTenant: per, landlordBears: Math.max(0, fee.amount - per * occ) };
++}
++
++/** Other-charges line items for one tenant's invoice: the unit's own fixed fees plus its share of each property fee. */
++export function otherChargeLines(unit: UnitConfig, fees: FixedFee[], totalUnits: number, occupiedUnits: number): UnitFee[] {
++  return [...unit.fees, ...fees.map((f) => ({ name: f.name, amount: feeShare(f, totalUnits, occupiedUnits).perTenant }))].filter((l) => l.amount > 0);
++}
++export const sumLines = (l: UnitFee[]): number => l.reduce((s, x) => s + x.amount, 0);
++export const describeLines = (l: UnitFee[]): string => l.map((x) => `${x.name} ${x.amount.toLocaleString('en-KE')}`).join(', ');
++
++/** Whole-shilling metered charge. */
++export const meterAmount = (current: number, previous: number, price: number): number => Math.round(Math.max(0, current - previous) * price);
++
++/** Prepaid: January's invoice is due on 5 January (the 5th of the billing month), and a payment more than 5 days late is in default. */
++export const GRACE_DAYS = 5;
++export const defaultDueDate = (billingMonth: string, day = 5): string => `${billingMonth}-${String(day).padStart(2, '0')}`;
++export const graceEnds = (dueDate: string): string => { const d = new Date(dueDate + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + GRACE_DAYS); return d.toISOString().slice(0, 10); };
++export const isInDefault = (dueDate: string | null | undefined, unpaid: boolean, today = new Date().toISOString().slice(0, 10)): boolean => !!dueDate && unpaid && today > graceEnds(dueDate);
++
++/** Unit condition -> default ticks for the lease's condition report. */
++export const conditionNote = (c: UnitCondition): string => (c === 'new' ? 'New unit' : c === 'old' ? 'Older unit: normal visible wear' : 'Maintained unit');
++
++/** One readable sentence list of what a unit pays besides rent, for the lease ("Water KES 120 per unit, standing KES 100; ..."). */
++export function chargesText(unit: UnitConfig, fees: FixedFee[], totalUnits: number, occupiedUnits: number): string {
++  const kes = (n: number) => `KES ${n.toLocaleString('en-KE')}`;
++  const parts: string[] = [];
++  if (unit.water.has) parts.push(`water at ${kes(unit.water.price)} per unit consumed${unit.water.standing ? `, plus a standing fee of ${kes(unit.water.standing)} a month` : ''}`);
++  if (unit.power.has) parts.push(`electricity at ${kes(unit.power.price)} per unit consumed`);
++  for (const f of unit.fees) parts.push(`${f.name.toLowerCase()} ${kes(f.amount)} a month`);
++  for (const f of fees) {
++    const s = feeShare(f, totalUnits, occupiedUnits);
++    if (f.payer === 'landlord') parts.push(`${f.name.toLowerCase()} (paid by the landlord, not charged to the tenant)`);
++    else parts.push(`${f.name.toLowerCase()} ${kes(s.perTenant)} a month${f.shortfall === 'tenant' ? ' (the monthly total is shared by the occupied units, so this share rises if units are vacant)' : ' (the landlord bears any unshared part)'}`);
++  }
++  return parts.length ? parts.join('; ') : 'none other than the rent';
++}
+diff --git a/src/services/database/AccountingService.tsx b/src/services/database/AccountingService.tsx
+index edce344..1af9148 100644
+--- a/src/services/database/AccountingService.tsx
++++ b/src/services/database/AccountingService.tsx
+@@ -1,6 +1,7 @@
+ // AccountingService — loads the facts (invoices, what was paid and how) from SQLite and hands them to the pure engine in
+ // src/services/accounting. Nothing here decides a number: it only fetches, caches the server-side facts (platform
+ // payments, plan + SMS costs) and shapes the result. Every screen asks this service, so every screen agrees.
++import { feeShare } from '../billing/billing';
+ import { landlordDealCosts } from '../landlord/landlordApi';
+ import { getApp } from 'firebase/app';
+ import { getFunctions, httpsCallable } from 'firebase/functions';
+@@ -123,6 +124,27 @@ class AccountingService {
+ 
+   // ==================== THE PROPERTY MONTH ====================
+ 
++  /** The landlord's share of the property's fixed fees (payer = landlord, or the shortfall when fewer tenants than units share a fee).
++
++   *  It shows as a deduction on the landlord's statement; the agent pays the vendor. */
++
++  async landlordFixedFeeCosts(propertyId: number): Promise<{ description: string; amount: number; retainedByAgent: boolean; category: string }[]> {
++
++    try {
++
++      const prop = await database.getPropertyById(propertyId); const fees = prop?.config?.fixedFees ?? []; if (!fees.length) return [];
++
++      const units = await database.getUnitsByProperty(propertyId);
++
++      const occupied = units.filter((u) => u.status === 'occupied').length;
++
++      return fees.map((f) => { const b = feeShare(f, units.length, occupied).landlordBears; return { description: `${f.name} (landlord's share)`, amount: b, retainedByAgent: false, category: 'fixed-fee' }; }).filter((c) => c.amount > 0);
++
++    } catch { return []; }
++
++  }
++
++
+   async getPropertyMonth(propertyId: number, month: string, options: PropertyMonthOptions = {}): Promise<PropertyMonthView | null> {
+     const propRows = await database.db!.query(
+       `SELECT p.id, p.name, p.user_id, p.agent_commission_rate, COALESCE(p.include_bills_default, 1) AS include_bills_default,
+@@ -140,7 +162,8 @@ class AccountingService {
+     // Landlord-agreement deductions actually recovered from this month's rent come off the landlord's statement too (server ledger lines,
+     // never manual transcript rows, so nothing is counted twice).
+     const dealCosts = options.agreedCosts ? [] : await landlordDealCosts(propertyId, month);
+-    const agreedCosts = options.agreedCosts ?? [...saved!.agreedCosts, ...dealCosts];
++    const feeCosts = options.agreedCosts ? [] : await this.landlordFixedFeeCosts(propertyId);
++    const agreedCosts = options.agreedCosts ?? [...saved!.agreedCosts, ...dealCosts, ...feeCosts];
+     const extraCredits = options.extraCredits ?? saved!.extraCredits;
+ 
+     let includeBills: boolean; let source: PropertyMonthView['includeBillsSource'];
+diff --git a/src/services/database/Database.tsx b/src/services/database/Database.tsx
+index 430ca40..56a53e9 100644
+--- a/src/services/database/Database.tsx
++++ b/src/services/database/Database.tsx
+@@ -1,4 +1,6 @@
+ // Database.tsx - Complete SQLite Database Implementation with Transaction Fixes
++import { defaultDueDate, describeLines, emptyUnitConfig, otherChargeLines, sumLines } from '../billing/billing';
++import { parsePropertyConfig, parseUnitConfig, stringifyConfig, type PropertyConfig, type UnitConfig } from '../billing/billing';
+ import { idHighWater } from './idHighWater';
+ import { isEnterpriseTier } from '../tier';
+ import { type capSQLiteChanges } from '@capacitor-community/sqlite';
+@@ -72,6 +74,8 @@ export interface Property {
+   /** The property owner's Safaricom number, stored as +2547XXXXXXXX. */
+   ownerPhone?: string | null;
+   ownerEmail?: string | null;
++  /** Fixed fees (e.g. garbage collection) and other per-property billing settings. */
++  config?: PropertyConfig;
+   createdAt: string;
+   updatedAt: string;
+ }
+@@ -158,6 +162,8 @@ export interface Unit {
+   unitType: UnitType;
+   unitSize: UnitSize;
+   condition: UnitCondition;
++  /** Meters, rates and fixed fees for billing (see services/billing). */
++  config: UnitConfig;
+   status: UnitStatus;
+   /** Kept in step with status === 'occupied' for older queries. */
+   isOccupied: boolean;
+@@ -183,6 +189,8 @@ export interface PropertyInput {
+   ownerPhone?: string;
+   /** Owner email (optional); a valid email lets the owner skip the Safaricom number. */
+   ownerEmail?: string;
++  /** Fixed fees (e.g. garbage collection) and other per-property billing settings. */
++  config?: PropertyConfig;
+   /** Units to create with the property (required on create). maxUnits becomes the total count. */
+   units?: UnitSpec[];
+ }
+@@ -196,6 +204,7 @@ export interface UnitInput {
+   unitType?: UnitType;
+   unitSize?: UnitSize;
+   condition?: UnitCondition;
++  config?: UnitConfig;
+   status?: UnitStatus;
+ }
+ 
+@@ -215,6 +224,8 @@ export interface PropertyWithUnits {
+   ownerId?: string | null;
+   ownerPhone?: string | null;
+   ownerEmail?: string | null;
++  /** Fixed fees (e.g. garbage collection) and other per-property billing settings. */
++  config?: PropertyConfig;
+   createdAt: string;
+   updatedAt: string;
+   units: Unit[];
+@@ -802,6 +813,10 @@ async updateUnit(id: number, unit: Partial<UnitInput>): Promise<void> {
+     fields.push('unit_condition = ?');
+     values.push(normalizeUnitCondition(unit.condition));
+   }
++  if (unit.config !== undefined) {
++    fields.push('unit_config = ?');
++    values.push(stringifyConfig(unit.config));
++  }
+   // Occupancy is owned by the tenant flow; here a unit can only be marked vacant or under maintenance.
+   if (unit.status !== undefined) {
+     await this.setUnitStatus(id, unit.status);
+@@ -2043,10 +2058,9 @@ async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
+   const invoiceNumber = (await this.officeInvoiceNumberFor(invoice.propertyId, invoiceId)) ?? await this.generateInvoiceNumber();
+   
+   // Calculate total amount
+-  const waterAmount = ((invoice.waterCurrentReading || 0) - (invoice.waterPreviousReading || 0)) * 
+-                     (invoice.waterUnitPrice || 0) + (invoice.waterStandingFee || 0);
+-  const powerAmount = ((invoice.powerCurrentReading || 0) - (invoice.powerPreviousReading || 0)) * 
+-                     (invoice.powerUnitPrice || 0);
++  // whole shillings: consumption x unit price is rounded, never negative
++  const waterAmount = Math.round(Math.max(0, (invoice.waterCurrentReading || 0) - (invoice.waterPreviousReading || 0)) * (invoice.waterUnitPrice || 0)) + (invoice.waterStandingFee || 0);
++  const powerAmount = Math.round(Math.max(0, (invoice.powerCurrentReading || 0) - (invoice.powerPreviousReading || 0)) * (invoice.powerUnitPrice || 0));
+   const totalAmount = invoice.rentAmount + waterAmount + powerAmount + (invoice.otherCharges || 0);
+   
+   const query = `
+@@ -2100,6 +2114,19 @@ async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
+ // tenant's own rentAmount (never a shared amount), water/power metering is
+ // never included, and otherCharges/otherChargesDescription (if provided) are
+ // applied identically to every generated invoice (flat per tenant, not split).
++/** After an invoice is saved its current readings become the unit's reading, so next month's "previous" is already there. Never goes backwards. */
++async rollMeterReadings(tenantId: number, water?: number, power?: number): Promise<void> {
++  try {
++    const t = await this.getTenantById(tenantId); if (!t?.unitId) return;
++    const u = await this.getUnitById(t.unitId); if (!u) return;
++    const c = { ...u.config, water: { ...u.config.water }, power: { ...u.config.power } };
++    let changed = false;
++    if (c.water.has && (water ?? 0) > c.water.reading) { c.water.reading = water!; changed = true; }
++    if (c.power.has && (power ?? 0) > c.power.reading) { c.power.reading = power!; changed = true; }
++    if (changed) await this.updateUnit(u.id, { config: c });
++  } catch (e) { console.warn('rollMeterReadings', e); }
++}
++
+ async createBulkRentInvoices(options: {
+   propertyId: number;
+   billingMonth: string;
+@@ -2107,6 +2134,8 @@ async createBulkRentInvoices(options: {
+   otherCharges?: number;
+   otherChargesDescription?: string;
+   otherSettlement?: Settlement | null;
++  /** Current meter readings entered for metered units, by tenant id. A metered unit without one is billed no consumption this month. */
++  readings?: Record<number, { water?: number; power?: number }>;
+ }): Promise<{ created: Invoice[]; skipped: { tenantId: number; name: string; reason: string }[] }> {
+   const property = await this.getPropertyById(options.propertyId);
+   if (!property) {
+@@ -2118,6 +2147,9 @@ async createBulkRentInvoices(options: {
+ 
+   const tenants = await this.getTenantsByProperty(options.propertyId);
+   const activeTenants = tenants.filter(t => t.isActive);
++  const allUnits = await this.getUnitsByProperty(options.propertyId);
++  const occupiedUnits = allUnits.filter(u => u.status === 'occupied').length || activeTenants.length;
++  const propertyFees = property.config?.fixedFees ?? [];
+ 
+   const created: Invoice[] = [];
+   const skipped: { tenantId: number; name: string; reason: string }[] = [];
+@@ -2144,11 +2176,25 @@ async createBulkRentInvoices(options: {
+         propertyId: options.propertyId,
+         billingMonth: options.billingMonth,
+         rentAmount: tenant.rentAmount, // Forked from this tenant's own record — never shared across tenants
+-        otherCharges: options.otherCharges || 0,
+-        otherChargesDescription: options.otherChargesDescription || '',
+-        otherSettlement: options.otherSettlement,
+-        dueDate: options.dueDate
++        // Unit billing: meters, stored prices and the unit's + property's fixed fees fill themselves in.
++        ...(() => {
++          const cfg = (tenant.unitId ? allUnits.find(u => u.id === tenant.unitId)?.config : undefined) ?? emptyUnitConfig();
++          const lines = otherChargeLines(cfg, propertyFees, allUnits.length || activeTenants.length, occupiedUnits);
++          const rd = options.readings?.[tenant.id];
++          const wCur = cfg.water.has ? Math.max(cfg.water.reading, rd?.water ?? cfg.water.reading) : 0;
++          const pCur = cfg.power.has ? Math.max(cfg.power.reading, rd?.power ?? cfg.power.reading) : 0;
++          return {
++            waterCurrentReading: wCur, waterPreviousReading: cfg.water.has ? cfg.water.reading : 0, waterUnitPrice: cfg.water.has ? cfg.water.price : 0, waterStandingFee: cfg.water.has ? cfg.water.standing : 0,
++            powerCurrentReading: pCur, powerPreviousReading: cfg.power.has ? cfg.power.reading : 0, powerUnitPrice: cfg.power.has ? cfg.power.price : 0,
++            otherCharges: (options.otherCharges || 0) + sumLines(lines),
++            otherChargesDescription: [options.otherChargesDescription, describeLines(lines)].filter(Boolean).join('; ')
++          };
++        })(),
++        // Fixed-fee money is collected by the agent to pay the vendor (a pass-through), unless the user chose otherwise.
++        otherSettlement: options.otherSettlement ?? ((tenant.unitId ? allUnits.find(u => u.id === tenant.unitId)?.config.fees.length : 0) || propertyFees.some(f => f.payer === 'tenant') ? 'agency' : null),
++        dueDate: options.dueDate || defaultDueDate(options.billingMonth)
+       });
++      await this.rollMeterReadings(tenant.id, invoice.waterCurrentReading, invoice.powerCurrentReading);
+ 
+       created.push(invoice);
+     } catch (error: any) {
+@@ -2227,13 +2273,13 @@ async updateInvoice(id: number, invoice: Partial<InvoiceInput>): Promise<void> {
+       const currentInvoice = await this.getInvoiceById(id);
+       if (currentInvoice) {
+         const rentAmount = invoice.rentAmount ?? currentInvoice.rentAmount;
+-        const waterAmount = ((invoice.waterCurrentReading ?? currentInvoice.waterCurrentReading) - 
+-                            (invoice.waterPreviousReading ?? currentInvoice.waterPreviousReading)) * 
+-                           (invoice.waterUnitPrice ?? currentInvoice.waterUnitPrice) + 
++        const waterAmount = Math.round(Math.max(0, (invoice.waterCurrentReading ?? currentInvoice.waterCurrentReading) -
++                            (invoice.waterPreviousReading ?? currentInvoice.waterPreviousReading)) *
++                           (invoice.waterUnitPrice ?? currentInvoice.waterUnitPrice)) +
+                            (invoice.waterStandingFee ?? currentInvoice.waterStandingFee);
+-        const powerAmount = ((invoice.powerCurrentReading ?? currentInvoice.powerCurrentReading) - 
+-                            (invoice.powerPreviousReading ?? currentInvoice.powerPreviousReading)) * 
+-                           (invoice.powerUnitPrice ?? currentInvoice.powerUnitPrice);
++        const powerAmount = Math.round(Math.max(0, (invoice.powerCurrentReading ?? currentInvoice.powerCurrentReading) -
++                            (invoice.powerPreviousReading ?? currentInvoice.powerPreviousReading)) *
++                           (invoice.powerUnitPrice ?? currentInvoice.powerUnitPrice));
+         const totalAmount = rentAmount + waterAmount + powerAmount + 
+                            (invoice.otherCharges ?? currentInvoice.otherCharges);
+         
+@@ -2323,6 +2369,10 @@ async updateProperty(id: number, property: Partial<PropertyInput>): Promise<void
+     fields.push('max_units = ?');
+     values.push(property.maxUnits);
+   }
++  if (property.config !== undefined) {
++    fields.push('property_config = ?');
++    values.push(stringifyConfig(property.config));
++  }
+   if (property.billingMode !== undefined) {
+     fields.push('billing_mode = ?');
+     values.push(property.billingMode === 'rent_only' ? 'rent_only' : 'full');
+@@ -2695,8 +2745,8 @@ async checkUserLimits(userId: number): Promise<{
+     const newPropertyId = await this.generatePropertyId();
+ 
+     const query = `
+-      INSERT INTO properties (id, user_id, company_id, name, address, description, image, agent_commission_rate, max_units, billing_mode, owner_phone, owner_email)
+-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++      INSERT INTO properties (id, user_id, company_id, name, address, description, image, agent_commission_rate, max_units, billing_mode, owner_phone, owner_email, property_config)
++      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     `;
+     
+     const result = await this.db!.run(query, [
+@@ -2711,7 +2761,8 @@ async checkUserLimits(userId: number): Promise<{
+       totalUnits,
+       property.billingMode === 'rent_only' ? 'rent_only' : 'full',
+       newOwnerPhone,
+-      newEmail || null
++      newEmail || null,
++      stringifyConfig(property.config ?? null)
+     ]);
+ 
+     await this.stampRow('properties', newPropertyId, undefined, property.officeId);
+@@ -3126,7 +3177,8 @@ async refreshCurrentUser(id: number): Promise<User | null> {
+       isRestricted: Boolean(row.is_restricted),
+       ownerId: row.owner_id || null,
+       ownerPhone: row.owner_phone || null,
+-      ownerEmail: row.owner_email || null,
++      ownerEmail: row.owner_email || null,,
++      config: parsePropertyConfig(row.property_config),
+       createdAt: row.created_at,
+       updatedAt: row.updated_at
+     };
+@@ -3275,6 +3327,7 @@ private mapToUnit(row: any): Unit {
+     unitType: normalizeUnitType(row.unit_type),
+     unitSize: normalizeUnitSize(row.unit_size),
+     condition: normalizeUnitCondition(row.unit_condition),
++    config: parseUnitConfig(row.unit_config),
+     status: normalizeUnitStatus(row.status),
+     isOccupied: row.status ? row.status === 'occupied' : Boolean(row.is_occupied),
+     createdAt: row.created_at,
+diff --git a/src/services/database/FirebaseSync.tsx b/src/services/database/FirebaseSync.tsx
+index 1233899..7322d87 100644
+--- a/src/services/database/FirebaseSync.tsx
++++ b/src/services/database/FirebaseSync.tsx
+@@ -1,4 +1,5 @@
+ // services/sync/FirebaseSyncService.ts - SIMPLIFIED VERSION
++import { parsePropertyConfig } from '../billing/billing';
+ import { idHighWater } from './idHighWater';
+ import { isEnterpriseTier } from '../tier';
+ import { initializeApp } from 'firebase/app';
+@@ -873,9 +874,9 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
+           INSERT INTO properties (
+             id, user_id, company_id, name, address, description, image,
+             agent_commission_rate, max_units, billing_mode, is_restricted,
+-            owner_id, owner_phone, owner_email, created_at, updated_at
++            owner_id, owner_phone, owner_email, property_config, created_at, updated_at
+           )
+-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
++          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         `, [
+           data.localId,  // Use exact ID from Firebase
+           data.userId || userId,
+@@ -890,7 +891,8 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
+           restrictedFlag,
+           typeof data.ownerId === 'string' && /^PYP-\d{4,}$/.test(data.ownerId) ? data.ownerId : null,
+           typeof data.ownerPhone === 'string' && data.ownerPhone.trim() ? data.ownerPhone.trim() : null,
+-          typeof data.ownerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(data.ownerEmail.trim()) ? data.ownerEmail.trim().toLowerCase() : null
++          typeof data.ownerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(data.ownerEmail.trim()) ? data.ownerEmail.trim().toLowerCase() : null,
++          data.config ? JSON.stringify(data.config) : null
+         ]);
+         
+         console.log(`✅ Created property ${data.localId} for user ${userId}`);
+@@ -902,6 +904,7 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
+         description: data.description || local.description,
+         image: data.image || local.image,
+         agentCommissionRate: data.agentCommissionRate ?? local.agentCommissionRate,
++        config: data.config ? parsePropertyConfig(data.config) : local.config,
+         maxUnits: data.maxUnits || local.maxUnits,
+         billingMode: (data.billingMode === 'rent_only' || data.billingMode === 'full') ? data.billingMode : local.billingMode
+       });
+@@ -933,9 +936,9 @@ private async upsertUnit(propertyId: number, data: any): Promise<boolean> {
+       await database.db!.run(`
+         INSERT OR IGNORE INTO units (
+           id, property_id, unit_number, rent_amount, deposit_amount,
+-          unit_type, unit_size, unit_condition, status, is_occupied, created_at, updated_at
++          unit_type, unit_size, unit_condition, unit_config, status, is_occupied, created_at, updated_at
+         )
+-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       `, [
+         data.localId,  // Use exact ID from Firebase
+         propertyId,
+@@ -945,6 +948,7 @@ private async upsertUnit(propertyId: number, data: any): Promise<boolean> {
+         unitType,
+         unitSize,
+         unitCondition,
++        data.config ? JSON.stringify(data.config) : null,
+         status,
+         status === 'occupied' ? 1 : 0,
+         new Date().toISOString(),
+@@ -955,7 +959,7 @@ private async upsertUnit(propertyId: number, data: any): Promise<boolean> {
+       await database.db!.run(`
+         UPDATE units
+         SET unit_number = ?, rent_amount = ?, deposit_amount = ?, unit_type = ?, unit_size = ?,
+-            unit_condition = ?, status = ?, is_occupied = ?, updated_at = ?
++            unit_condition = ?, unit_config = COALESCE(?, unit_config), status = ?, is_occupied = ?, updated_at = ?
+         WHERE id = ?
+       `, [
+         data.unitNumber || local.unitNumber,
+@@ -964,6 +968,7 @@ private async upsertUnit(propertyId: number, data: any): Promise<boolean> {
+         unitType,
+         unitSize,
+         unitCondition,
++        data.config ? JSON.stringify(data.config) : null,
+         status,
+         status === 'occupied' ? 1 : 0,
+         new Date().toISOString(),
+@@ -1451,6 +1456,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
+             unitType: unit.unitType,
+             unitSize: unit.unitSize,
+             condition: unit.condition,
++            config: unit.config ?? null,
+             status: unit.status,
+             isOccupied: unit.status === 'occupied',
+             rentAmount: unit.rentAmount,
+diff --git a/src/services/database/Tables.tsx b/src/services/database/Tables.tsx
+index 43038f1..47da325 100644
+--- a/src/services/database/Tables.tsx
++++ b/src/services/database/Tables.tsx
+@@ -207,6 +207,7 @@ export class Tables {
+         unit_type TEXT DEFAULT 'residential' CHECK (unit_type IN ('residential', 'commercial')),
+         unit_size TEXT DEFAULT 'other',
+         unit_condition TEXT DEFAULT 'maintained' CHECK (unit_condition IN ('new', 'maintained', 'old')),
++        unit_config TEXT,
+         status TEXT DEFAULT 'vacant' CHECK (status IN ('vacant', 'occupied', 'maintenance')),
+         is_occupied INTEGER DEFAULT 0,
+         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+@@ -248,6 +249,7 @@ export class Tables {
+         owner_id TEXT,
+         owner_phone TEXT,
+         owner_email TEXT,
++        property_config TEXT,
+         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+@@ -818,6 +820,8 @@ export class Tables {
+         { query: `ALTER TABLE properties ADD COLUMN owner_phone TEXT`, column: 'owner_phone' },
+         // Owner email: Landlord Watch codes and email sign-in unlock for owners without a Kenyan number
+         { query: `ALTER TABLE properties ADD COLUMN owner_email TEXT`, column: 'owner_email' },
++        { query: `ALTER TABLE properties ADD COLUMN property_config TEXT`, column: 'property_config' },
++        { query: `ALTER TABLE units ADD COLUMN unit_config TEXT`, column: 'unit_config' },
+         { query: `ALTER TABLE tenants ADD COLUMN is_restricted INTEGER DEFAULT 0`, column: 'is_restricted' },
+         // Units: price, deposit, type, size, condition and availability live on the unit; a tenant points at one.
+         { query: `ALTER TABLE tenants ADD COLUMN unit_id INTEGER`, column: 'unit_id' },
+diff --git a/src/services/landlord/landlordApi.ts b/src/services/landlord/landlordApi.ts
+index ce01828..38d8f22 100644
+--- a/src/services/landlord/landlordApi.ts
++++ b/src/services/landlord/landlordApi.ts
+@@ -1,4 +1,5 @@
+ // Thin client for the pmsLandlord callable (PAY functions): landlord details, payout setup, management agreement, deductions.
++import { database } from '../database/Database';
+ import { callable } from '../multiuser/firebase';
+ import { resolveBrand } from '../settings/BrandingSettings';
+ 
+@@ -38,9 +39,11 @@ export const landlordApi = {
+   list: () => run<{ landlords: LandlordRecord[] }>({ op: 'list' }).then((r) => r.landlords),
+   get: (propertyId: string | number) => run<{ landlord: LandlordRecord }>({ op: 'get', propertyId: String(propertyId) }).then((r) => r.landlord),
+   /** Saves details, sets up Paystack payout and (re)generates + sends the agreement. */
+-  save: (propertyId: string | number, p: { propertyName: string; propertyAddress?: string; officeId?: string; draft: LandlordDraft; brand?: Record<string, unknown> }) => {
++  save: async (propertyId: string | number, p: { propertyName: string; propertyAddress?: string; officeId?: string; draft: LandlordDraft; brand?: Record<string, unknown> }) => {
+     const d = p.draft;
+-    return run<{ landlord: LandlordRecord; link: string }>({
++    // The property's fixed fees (garbage...) go into the agreement as their own article.
++    const fixedFees = (await database.getPropertyById(Number(propertyId)).catch(() => null))?.config?.fixedFees ?? [];
++    return run<{ landlord: LandlordRecord; link: string }>({ fixedFees,
+       op: 'save', propertyId: String(propertyId), propertyName: p.propertyName, propertyAddress: p.propertyAddress, officeId: p.officeId, brand: p.brand,
+       landlord: { name: d.name, phone: d.phone, email: d.email, idNo: d.idNo, kraPin: d.kraPin, address: d.address, payout: { ...d.payout, accountName: d.payout.accountName || d.name } },
+       mode: d.mode, commissionPct: d.commissionPct, termMonths: d.termMonths, noticeDays: d.noticeDays,
+diff --git a/src/services/lease/autoLease.ts b/src/services/lease/autoLease.ts
+index 6b968a4..26fd5a9 100644
+--- a/src/services/lease/autoLease.ts
++++ b/src/services/lease/autoLease.ts
+@@ -4,6 +4,7 @@
+ import { database } from '../database/Database';
+ import { leaseApi } from './leaseApi';
+ import { cloneDefaults } from './defaultClauses';
++import { leaseExtrasForUnit } from './unitExtras';
+ import { generateLeasePDF } from '../pdf/LeasePDF';
+ import { pdfToBase64 } from '../pdf/PDFService';
+ import { storedPartyName } from '../settings/BrandingSettings';
+@@ -24,6 +25,7 @@ export async function autoCreateLease(t: { id: number | string; propertyId: numb
+       tenantId: t.id, propertyId: t.propertyId, unitNumber: t.unitNumber || '', propertyName: property?.name || '', premises: property?.name || '',
+       landlordName: landlordName || 'The Landlord', tenantIdNo: t.nationalId != null ? String(t.nationalId) : '', startDate: start, endDate: end,
+       rent: t.rentAmount, deposit: t.depositAmount ?? t.rentAmount, dueDay: 5, noticeDays: 30, clauses: cloneDefaults(),
++      ...((await leaseExtrasForUnit(t.propertyId, t.unitNumber || '')) ?? {}),
+     };
+     const { id } = await leaseApi.save(input);
+     if (!AUTO_ISSUE || !landlordName) return;   // no landlord name yet: stays a draft (Leases > Edit / issue), so a lease never goes out in the name "The Landlord"
+diff --git a/src/services/lease/defaultClauses.ts b/src/services/lease/defaultClauses.ts
+index 78482b0..0c9f4a4 100644
+--- a/src/services/lease/defaultClauses.ts
++++ b/src/services/lease/defaultClauses.ts
+@@ -9,7 +9,7 @@ export const DEFAULT_CLAUSES: Clause[] = [
+   { id: 'late', title: 'Late payment and penalties', enabled: true, text: 'Rent paid after day {{dueDay}} plus five (5) grace days attracts a late fee of five percent (5%) of the unpaid rent, charged once per month of delay. Any payment is applied first to arrears and fees, then to current rent. A bounced or reversed payment is treated as unpaid and the Tenant bears the cost of reversal.' },
+   { id: 'deposit', title: 'Security deposit', enabled: true, text: 'The Tenant has paid or shall pay a refundable security deposit of KES {{deposit}}. It is held for the Tenant as security, is not rent, and may not be used by the Tenant as rent or for the last month. The Landlord or agent shall not use it for any other purpose.' },
+   { id: 'deposit-refund', title: 'Refund of deposit on vacating', enabled: true, text: 'Within seven (7) days after the Tenant vacates and returns all keys, the Landlord or agent shall inspect the premises with the Tenant (or the Tenant\'s representative). Within fourteen (14) days after vacating, the deposit shall be refunded to the Tenant\'s account or phone number, with an itemised written statement and evidence of any deduction. Only unpaid rent, utilities, agreed charges and damage beyond fair wear and tear may be deducted. A deposit that is not refunded or accounted for within fourteen (14) days is not to be retained: the undisputed balance is payable immediately and bears interest at one percent (1%) per month until paid.' },
+-  { id: 'utilities', title: 'Utilities and service charges', enabled: true, text: 'Unless stated otherwise in writing, the Tenant pays for electricity, water, garbage collection, security, internet and any other service consumed or billed for the unit, on or before the due date, and shall clear all accounts before vacating. Service charges set for the building are payable with the rent.' },
++  { id: 'utilities', title: 'Utilities and service charges', enabled: true, text: 'Unless stated otherwise in writing, the Tenant pays for electricity, water, garbage collection, security, internet and any other service consumed or billed for the unit, on or before the due date, and shall clear all accounts before vacating. Service charges set for the building are payable with the rent. Rates and fixed charges for this unit besides rent: {{charges}}. Metered charges are worked out from the readings at the end of each month, in whole shillings, and the current reading becomes the next month\'s opening reading.' },
+   { id: 'use', title: 'Use of the premises', enabled: true, text: 'The premises are let for residential use only, as the Tenant\'s home. They shall not be used for any business, shop, workshop, school, storage for trade or any commercial purpose, and (where the Schedule states the unit is commercial) shall not be used as a residence. Mixed use is not allowed. The premises shall not be used for any illegal activity or any activity that endangers safety or disturbs neighbours.' },
+   { id: 'occupants', title: 'Occupants and guests', enabled: true, text: 'No more than two (2) adults may live in each bedroom (children under 18 are not counted) unless the Landlord agrees in writing. A guest may stay for up to fourteen (14) consecutive days and thirty (30) days in total in any twelve months. A guest who stays longer, or anyone who receives mail at the premises or contributes to rent, is treated as an occupant and must be approved by the Landlord in writing and registered with the agent. The Tenant is responsible for the conduct of all occupants and guests.' },
+   { id: 'subletting', title: 'Subletting and assignment', enabled: true, text: 'The Tenant shall not sublet, share for payment, lend, list on short-stay platforms, or assign the premises or any part of it, or give up possession to any person, without the Landlord\'s written consent. Any such act is a breach that allows the Landlord to end the tenancy immediately by notice, and all money received from the sub-occupant is payable to the Landlord.' },
+diff --git a/src/services/lease/leaseApi.ts b/src/services/lease/leaseApi.ts
+index 0babd91..c71db97 100644
+--- a/src/services/lease/leaseApi.ts
++++ b/src/services/lease/leaseApi.ts
+@@ -10,6 +10,8 @@ export interface LeaseInput {
+   rent: number; deposit: number; dueDay: number; noticeDays: number; clauses: Clause[];
+   /** Unit condition report, printed as Schedule 1 of the agreement. */
+   condition?: UnitCondition;
++  /** Rates and fixed charges that apply to the unit besides rent (water, power, garbage...), printed in the utilities clause. */
++  charges?: string;
+ }
+ export interface Lease extends LeaseInput {
+   id: string; status: LeaseStatus; officeId: string; tenantName: string; tenantPhone: string; link: string | null;
+diff --git a/src/services/lease/unitExtras.ts b/src/services/lease/unitExtras.ts
+new file mode 100644
+index 0000000..8d40baf
+--- /dev/null
++++ b/src/services/lease/unitExtras.ts
+@@ -0,0 +1,27 @@
++// A lease comes ready-made from the unit: the condition report is ticked from the unit's condition status, meter readings are the unit's current
++// readings, and the "other charges" sentence is built from the unit's rates and the property's fixed fees. Nothing to type.
++import { database } from '../database/Database';
++import { chargesText, emptyUnitConfig } from '../billing/billing';
++import { emptyCondition, type Cond, type UnitCondition } from './unitCondition';
++
++const TICK: Record<'new' | 'maintained' | 'old', Cond> = { new: 'good', maintained: 'good', old: 'fair' };
++const LABEL = { new: 'New', maintained: 'Maintained', old: 'Old (normal visible wear)' } as const;
++
++export async function leaseExtrasForUnit(propertyId: number, unitNumber: string): Promise<{ condition: UnitCondition; charges: string } | null> {
++  try {
++    const [property, units] = await Promise.all([database.getPropertyById(propertyId), database.getUnitsByProperty(propertyId)]);
++    const unit = units.find((u) => u.unitNumber === unitNumber); if (!unit) return null;
++    const cfg = unit.config ?? emptyUnitConfig();
++    const base = emptyCondition();
++    const tick = TICK[unit.condition] ?? 'good';
++    return {
++      condition: {
++        ...base, items: base.items.map((i) => ({ ...i, condition: tick })),
++        waterMeter: cfg.water.has ? String(cfg.water.reading) : 'No meter', powerMeter: cfg.power.has ? String(cfg.power.reading) : 'No meter',
++        notes: `Overall condition of the unit at handover: ${LABEL[unit.condition] ?? 'Maintained'}. All items marked from this status; the tenant may add omissions within 7 days.`,
++        recordedAt: new Date().toISOString().slice(0, 10),
++      },
++      charges: chargesText(cfg, property?.config?.fixedFees ?? [], units.length, units.filter((u) => u.status === 'occupied').length),
++    };
++  } catch { return null; }
++}
+diff --git a/src/services/pdf/LeasePDF.ts b/src/services/pdf/LeasePDF.ts
+index f14e20c..36d9535 100644
+--- a/src/services/pdf/LeasePDF.ts
++++ b/src/services/pdf/LeasePDF.ts
+@@ -39,7 +39,7 @@ export async function generateLeasePDF(l: LeaseInput & { tenantName: string; ten
+ 
+   const vars: Record<string, string | number> = {
+     landlordName: l.landlordName, tenantName: l.tenantName, tenantIdNo: l.tenantIdNo || '-', propertyName: l.propertyName, unitNumber: l.unitNumber, premises: l.premises,
+-    startDate: longDate(l.startDate), endDate: longDate(l.endDate), rent: kes(l.rent), deposit: kes(l.deposit), dueDay: l.dueDay, noticeDays: l.noticeDays,
++    startDate: longDate(l.startDate), endDate: longDate(l.endDate), rent: kes(l.rent), deposit: kes(l.deposit), dueDay: l.dueDay, noticeDays: l.noticeDays, charges: l.charges || 'none other than the rent',
+   };
+ 
+   // Parties + key terms
+diff --git a/src/utils/InvoiceStatus.ts b/src/utils/InvoiceStatus.ts
+index da01b07..df57449 100644
+--- a/src/utils/InvoiceStatus.ts
++++ b/src/utils/InvoiceStatus.ts
+@@ -23,4 +23,11 @@ export function isInvoiceOverdue(inv: InvoiceLike, now: Date = new Date()): bool
+   return new Date(inv.dueDate || inv.createdAt || now) < now;
+ }
+ 
++/** Past due AND past the 5-day grace period: the late-payment terms of the tenancy now apply. */
++export function isInvoiceInDefault(inv: InvoiceLike, now: Date = new Date()): boolean {
++  if (!isInvoiceOverdue(inv, now)) return false;
++  const due = new Date(inv.dueDate || inv.createdAt || now); due.setDate(due.getDate() + 5);
++  return due < now;
++}
++
+ export const INVOICE_STATUS_LABEL: Record<InvoiceStatus, string> = { paid: 'Paid', partial: 'Partial', unpaid: 'Unpaid' };

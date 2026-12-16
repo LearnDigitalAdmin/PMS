@@ -1,3 +1,5 @@
+import FixedFeesEditor from '../../components/billing/FixedFeesEditor';
+import type { PropertyConfig } from '../../services/billing/billing';
 import React, { memo } from 'react';
 import { X, ImageIcon } from 'lucide-react';
 import UnitsBuilder from './UnitsBuilder';
@@ -17,6 +19,7 @@ interface PropertyFormData {
   ownerPhone: string;
   ownerEmail: string;
   officeId?: string;
+  config?: PropertyConfig;
 }
 
 interface PropertyModalProps {
@@ -116,6 +119,9 @@ const PropertyModal: React.FC<PropertyModalProps> = memo(({
               </select>
             </div>
           )}
+
+          {/* Fixed fees sit at the top: they decide what every unit's invoice and the landlord statement show */}
+          <FixedFeesEditor value={formData.config ?? { fixedFees: [] }} onChange={(config) => setFormData({ ...formData, config })} />
 
           {/* Property Name */}
           <div>

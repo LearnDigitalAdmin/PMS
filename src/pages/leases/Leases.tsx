@@ -1,6 +1,7 @@
 // Leases: list, create/edit (clauses can be edited, removed or added), issue (PDF + SMS link) and tenant requests (renew / extend).
+import { leaseExtrasForUnit } from '../../services/lease/unitExtras';
 import { emptyCondition, type Cond } from '../../services/lease/unitCondition';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { FileSignature } from 'lucide-react';
 import PageHeader from '../../components/ui/PageHeader';
@@ -34,6 +35,11 @@ const Editor: React.FC<{ initial: Partial<LeaseInput> & { tenantName?: string; t
   const tenant = tenants?.find((t) => String(t.id) === String(f.tenantId));
   const pickTenant = (id: string) => { const t = tenants?.find((x) => String(x.id) === id); if (!t) return; setF((x) => ({ ...x, tenantId: t.id, propertyId: t.propertyId, propertyName: t.propertyName, unitNumber: t.unit, rent: t.rent, deposit: x.deposit || t.rent, premises: x.premises || t.propertyName, tenantIdNo: t.nationalId ?? x.tenantIdNo })); };
   const name = initial.tenantName || tenant?.name || '';
+  // New lease: the unit's condition status ticks the condition report and its rates/fees fill the charges sentence.
+  useEffect(() => {
+    if (initial.id || !f.propertyId || !f.unitNumber) return;
+    void leaseExtrasForUnit(Number(f.propertyId), f.unitNumber).then((ex) => { if (ex) setF((x) => ({ ...x, condition: ex.condition, charges: ex.charges })); });
+  }, [initial.id, f.propertyId, f.unitNumber]);
   const ready = f.tenantId !== '' && f.landlordName.trim() && f.endDate > f.startDate && f.rent > 0;
 
   const save = async () => { localStorage.setItem('lease.landlordName', f.landlordName); return (await leaseApi.save(f)).id; };

@@ -10,6 +10,8 @@ export interface LeaseInput {
   rent: number; deposit: number; dueDay: number; noticeDays: number; clauses: Clause[];
   /** Unit condition report, printed as Schedule 1 of the agreement. */
   condition?: UnitCondition;
+  /** Rates and fixed charges that apply to the unit besides rent (water, power, garbage...), printed in the utilities clause. */
+  charges?: string;
 }
 export interface Lease extends LeaseInput {
   id: string; status: LeaseStatus; officeId: string; tenantName: string; tenantPhone: string; link: string | null;

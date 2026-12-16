@@ -1,4 +1,5 @@
 // Thin client for the pmsLandlord callable (PAY functions): landlord details, payout setup, management agreement, deductions.
+import { database } from '../database/Database';
 import { callable } from '../multiuser/firebase';
 import { resolveBrand } from '../settings/BrandingSettings';
 
@@ -38,9 +39,11 @@ export const landlordApi = {
   list: () => run<{ landlords: LandlordRecord[] }>({ op: 'list' }).then((r) => r.landlords),
   get: (propertyId: string | number) => run<{ landlord: LandlordRecord }>({ op: 'get', propertyId: String(propertyId) }).then((r) => r.landlord),
   /** Saves details, sets up Paystack payout and (re)generates + sends the agreement. */
-  save: (propertyId: string | number, p: { propertyName: string; propertyAddress?: string; officeId?: string; draft: LandlordDraft; brand?: Record<string, unknown> }) => {
+  save: async (propertyId: string | number, p: { propertyName: string; propertyAddress?: string; officeId?: string; draft: LandlordDraft; brand?: Record<string, unknown> }) => {
     const d = p.draft;
-    return run<{ landlord: LandlordRecord; link: string }>({
+    // The property's fixed fees (garbage...) go into the agreement as their own article.
+    const fixedFees = (await database.getPropertyById(Number(propertyId)).catch(() => null))?.config?.fixedFees ?? [];
+    return run<{ landlord: LandlordRecord; link: string }>({ fixedFees,
       op: 'save', propertyId: String(propertyId), propertyName: p.propertyName, propertyAddress: p.propertyAddress, officeId: p.officeId, brand: p.brand,
       landlord: { name: d.name, phone: d.phone, email: d.email, idNo: d.idNo, kraPin: d.kraPin, address: d.address, payout: { ...d.payout, accountName: d.payout.accountName || d.name } },
       mode: d.mode, commissionPct: d.commissionPct, termMonths: d.termMonths, noticeDays: d.noticeDays,

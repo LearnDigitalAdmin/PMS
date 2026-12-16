@@ -25,7 +25,7 @@ import { isInvoicePaid, requestReceiptForPaidInvoice } from '../../services/pdf/
 import AddInvoice from './AddInvoice';
 import AnInvoice from './AnInvoice';
 import TrialStatsBanner from '../../components/ui/TrialStatsBanner';
-import { invoiceStatus, invoiceBalance, isInvoiceOverdue } from '../../utils/InvoiceStatus';
+import { invoiceStatus, invoiceBalance, isInvoiceOverdue, isInvoiceInDefault } from '../../utils/InvoiceStatus';
 
 interface InvoicesProps {
   onNavigate?: (page: string, params?: any) => void;
@@ -434,7 +434,8 @@ const handleShareOption = async (method: 'whatsapp' | 'email' | 'pdf' | 'summary
   const getStatusText = (invoice: InvoiceWithDetails) => {
     if (invoice.isPaid) return 'Paid';
     const partial = invoiceStatus(invoice) === 'partial';
-    if (isInvoiceOverdue(invoice)) return partial ? 'Partial · Overdue' : 'Overdue';
+    if (isInvoiceInDefault(invoice)) return partial ? 'Partial · In default' : 'In default';
+    if (isInvoiceOverdue(invoice)) return partial ? 'Partial · Grace period' : 'Grace period';
     return partial ? 'Partial' : 'Pending';
   };
 

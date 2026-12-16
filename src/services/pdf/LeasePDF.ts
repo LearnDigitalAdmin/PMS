@@ -39,7 +39,7 @@ export async function generateLeasePDF(l: LeaseInput & { tenantName: string; ten
 
   const vars: Record<string, string | number> = {
     landlordName: l.landlordName, tenantName: l.tenantName, tenantIdNo: l.tenantIdNo || '-', propertyName: l.propertyName, unitNumber: l.unitNumber, premises: l.premises,
-    startDate: longDate(l.startDate), endDate: longDate(l.endDate), rent: kes(l.rent), deposit: kes(l.deposit), dueDay: l.dueDay, noticeDays: l.noticeDays,
+    startDate: longDate(l.startDate), endDate: longDate(l.endDate), rent: kes(l.rent), deposit: kes(l.deposit), dueDay: l.dueDay, noticeDays: l.noticeDays, charges: l.charges || 'none other than the rent',
   };
 
   // Parties + key terms

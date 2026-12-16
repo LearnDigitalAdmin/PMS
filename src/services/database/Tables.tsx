@@ -207,6 +207,7 @@ export class Tables {
         unit_type TEXT DEFAULT 'residential' CHECK (unit_type IN ('residential', 'commercial')),
         unit_size TEXT DEFAULT 'other',
         unit_condition TEXT DEFAULT 'maintained' CHECK (unit_condition IN ('new', 'maintained', 'old')),
+        unit_config TEXT,
         status TEXT DEFAULT 'vacant' CHECK (status IN ('vacant', 'occupied', 'maintenance')),
         is_occupied INTEGER DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -248,6 +249,7 @@ export class Tables {
         owner_id TEXT,
         owner_phone TEXT,
         owner_email TEXT,
+        property_config TEXT,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -818,6 +820,8 @@ export class Tables {
         { query: `ALTER TABLE properties ADD COLUMN owner_phone TEXT`, column: 'owner_phone' },
         // Owner email: Landlord Watch codes and email sign-in unlock for owners without a Kenyan number
         { query: `ALTER TABLE properties ADD COLUMN owner_email TEXT`, column: 'owner_email' },
+        { query: `ALTER TABLE properties ADD COLUMN property_config TEXT`, column: 'property_config' },
+        { query: `ALTER TABLE units ADD COLUMN unit_config TEXT`, column: 'unit_config' },
         { query: `ALTER TABLE tenants ADD COLUMN is_restricted INTEGER DEFAULT 0`, column: 'is_restricted' },
         // Units: price, deposit, type, size, condition and availability live on the unit; a tenant points at one.
         { query: `ALTER TABLE tenants ADD COLUMN unit_id INTEGER`, column: 'unit_id' },

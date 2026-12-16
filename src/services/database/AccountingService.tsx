@@ -1,6 +1,7 @@
 // AccountingService — loads the facts (invoices, what was paid and how) from SQLite and hands them to the pure engine in
 // src/services/accounting. Nothing here decides a number: it only fetches, caches the server-side facts (platform
 // payments, plan + SMS costs) and shapes the result. Every screen asks this service, so every screen agrees.
+import { feeShare } from '../billing/billing';
 import { landlordDealCosts } from '../landlord/landlordApi';
 import { getApp } from 'firebase/app';
 import { getFunctions, httpsCallable } from 'firebase/functions';
@@ -123,6 +124,27 @@ class AccountingService {
 
   // ==================== THE PROPERTY MONTH ====================
 
+  /** The landlord's share of the property's fixed fees (payer = landlord, or the shortfall when fewer tenants than units share a fee).
+
+   *  It shows as a deduction on the landlord's statement; the agent pays the vendor. */
+
+  async landlordFixedFeeCosts(propertyId: number): Promise<{ description: string; amount: number; retainedByAgent: boolean; category: string }[]> {
+
+    try {
+
+      const prop = await database.getPropertyById(propertyId); const fees = prop?.config?.fixedFees ?? []; if (!fees.length) return [];
+
+      const units = await database.getUnitsByProperty(propertyId);
+
+      const occupied = units.filter((u) => u.status === 'occupied').length;
+
+      return fees.map((f) => { const b = feeShare(f, units.length, occupied).landlordBears; return { description: `${f.name} (landlord's share)`, amount: b, retainedByAgent: false, category: 'fixed-fee' }; }).filter((c) => c.amount > 0);
+
+    } catch { return []; }
+
+  }
+
+
   async getPropertyMonth(propertyId: number, month: string, options: PropertyMonthOptions = {}): Promise<PropertyMonthView | null> {
     const propRows = await database.db!.query(
       `SELECT p.id, p.name, p.user_id, p.agent_commission_rate, COALESCE(p.include_bills_default, 1) AS include_bills_default,
@@ -140,7 +162,8 @@ class AccountingService {
     // Landlord-agreement deductions actually recovered from this month's rent come off the landlord's statement too (server ledger lines,
     // never manual transcript rows, so nothing is counted twice).
     const dealCosts = options.agreedCosts ? [] : await landlordDealCosts(propertyId, month);
-    const agreedCosts = options.agreedCosts ?? [...saved!.agreedCosts, ...dealCosts];
+    const feeCosts = options.agreedCosts ? [] : await this.landlordFixedFeeCosts(propertyId);
+    const agreedCosts = options.agreedCosts ?? [...saved!.agreedCosts, ...dealCosts, ...feeCosts];
     const extraCredits = options.extraCredits ?? saved!.extraCredits;
 
     let includeBills: boolean; let source: PropertyMonthView['includeBillsSource'];

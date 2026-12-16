@@ -1,4 +1,6 @@
 // Database.tsx - Complete SQLite Database Implementation with Transaction Fixes
+import { defaultDueDate, describeLines, emptyUnitConfig, otherChargeLines, sumLines } from '../billing/billing';
+import { parsePropertyConfig, parseUnitConfig, stringifyConfig, type PropertyConfig, type UnitConfig } from '../billing/billing';
 import { idHighWater } from './idHighWater';
 import { isEnterpriseTier } from '../tier';
 import { type capSQLiteChanges } from '@capacitor-community/sqlite';
@@ -72,6 +74,8 @@ export interface Property {
   /** The property owner's Safaricom number, stored as +2547XXXXXXXX. */
   ownerPhone?: string | null;
   ownerEmail?: string | null;
+  /** Fixed fees (e.g. garbage collection) and other per-property billing settings. */
+  config?: PropertyConfig;
   createdAt: string;
   updatedAt: string;
 }
@@ -158,6 +162,8 @@ export interface Unit {
   unitType: UnitType;
   unitSize: UnitSize;
   condition: UnitCondition;
+  /** Meters, rates and fixed fees for billing (see services/billing). */
+  config: UnitConfig;
   status: UnitStatus;
   /** Kept in step with status === 'occupied' for older queries. */
   isOccupied: boolean;
@@ -183,6 +189,8 @@ export interface PropertyInput {
   ownerPhone?: string;
   /** Owner email (optional); a valid email lets the owner skip the Safaricom number. */
   ownerEmail?: string;
+  /** Fixed fees (e.g. garbage collection) and other per-property billing settings. */
+  config?: PropertyConfig;
   /** Units to create with the property (required on create). maxUnits becomes the total count. */
   units?: UnitSpec[];
 }
@@ -196,6 +204,7 @@ export interface UnitInput {
   unitType?: UnitType;
   unitSize?: UnitSize;
   condition?: UnitCondition;
+  config?: UnitConfig;
   status?: UnitStatus;
 }
 
@@ -215,6 +224,8 @@ export interface PropertyWithUnits {
   ownerId?: string | null;
   ownerPhone?: string | null;
   ownerEmail?: string | null;
+  /** Fixed fees (e.g. garbage collection) and other per-property billing settings. */
+  config?: PropertyConfig;
   createdAt: string;
   updatedAt: string;
   units: Unit[];
@@ -801,6 +812,10 @@ async updateUnit(id: number, unit: Partial<UnitInput>): Promise<void> {
   if (unit.condition !== undefined) {
     fields.push('unit_condition = ?');
     values.push(normalizeUnitCondition(unit.condition));
+  }
+  if (unit.config !== undefined) {
+    fields.push('unit_config = ?');
+    values.push(stringifyConfig(unit.config));
   }
   // Occupancy is owned by the tenant flow; here a unit can only be marked vacant or under maintenance.
   if (unit.status !== undefined) {
@@ -2043,10 +2058,9 @@ async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
   const invoiceNumber = (await this.officeInvoiceNumberFor(invoice.propertyId, invoiceId)) ?? await this.generateInvoiceNumber();
   
   // Calculate total amount
-  const waterAmount = ((invoice.waterCurrentReading || 0) - (invoice.waterPreviousReading || 0)) * 
-                     (invoice.waterUnitPrice || 0) + (invoice.waterStandingFee || 0);
-  const powerAmount = ((invoice.powerCurrentReading || 0) - (invoice.powerPreviousReading || 0)) * 
-                     (invoice.powerUnitPrice || 0);
+  // whole shillings: consumption x unit price is rounded, never negative
+  const waterAmount = Math.round(Math.max(0, (invoice.waterCurrentReading || 0) - (invoice.waterPreviousReading || 0)) * (invoice.waterUnitPrice || 0)) + (invoice.waterStandingFee || 0);
+  const powerAmount = Math.round(Math.max(0, (invoice.powerCurrentReading || 0) - (invoice.powerPreviousReading || 0)) * (invoice.powerUnitPrice || 0));
   const totalAmount = invoice.rentAmount + waterAmount + powerAmount + (invoice.otherCharges || 0);
   
   const query = `
@@ -2100,6 +2114,19 @@ async createInvoice(invoice: InvoiceInput): Promise<Invoice> {
 // tenant's own rentAmount (never a shared amount), water/power metering is
 // never included, and otherCharges/otherChargesDescription (if provided) are
 // applied identically to every generated invoice (flat per tenant, not split).
+/** After an invoice is saved its current readings become the unit's reading, so next month's "previous" is already there. Never goes backwards. */
+async rollMeterReadings(tenantId: number, water?: number, power?: number): Promise<void> {
+  try {
+    const t = await this.getTenantById(tenantId); if (!t?.unitId) return;
+    const u = await this.getUnitById(t.unitId); if (!u) return;
+    const c = { ...u.config, water: { ...u.config.water }, power: { ...u.config.power } };
+    let changed = false;
+    if (c.water.has && (water ?? 0) > c.water.reading) { c.water.reading = water!; changed = true; }
+    if (c.power.has && (power ?? 0) > c.power.reading) { c.power.reading = power!; changed = true; }
+    if (changed) await this.updateUnit(u.id, { config: c });
+  } catch (e) { console.warn('rollMeterReadings', e); }
+}
+
 async createBulkRentInvoices(options: {
   propertyId: number;
   billingMonth: string;
@@ -2107,6 +2134,8 @@ async createBulkRentInvoices(options: {
   otherCharges?: number;
   otherChargesDescription?: string;
   otherSettlement?: Settlement | null;
+  /** Current meter readings entered for metered units, by tenant id. A metered unit without one is billed no consumption this month. */
+  readings?: Record<number, { water?: number; power?: number }>;
 }): Promise<{ created: Invoice[]; skipped: { tenantId: number; name: string; reason: string }[] }> {
   const property = await this.getPropertyById(options.propertyId);
   if (!property) {
@@ -2118,6 +2147,9 @@ async createBulkRentInvoices(options: {
 
   const tenants = await this.getTenantsByProperty(options.propertyId);
   const activeTenants = tenants.filter(t => t.isActive);
+  const allUnits = await this.getUnitsByProperty(options.propertyId);
+  const occupiedUnits = allUnits.filter(u => u.status === 'occupied').length || activeTenants.length;
+  const propertyFees = property.config?.fixedFees ?? [];
 
   const created: Invoice[] = [];
   const skipped: { tenantId: number; name: string; reason: string }[] = [];
@@ -2144,11 +2176,25 @@ async createBulkRentInvoices(options: {
         propertyId: options.propertyId,
         billingMonth: options.billingMonth,
         rentAmount: tenant.rentAmount, // Forked from this tenant's own record — never shared across tenants
-        otherCharges: options.otherCharges || 0,
-        otherChargesDescription: options.otherChargesDescription || '',
-        otherSettlement: options.otherSettlement,
-        dueDate: options.dueDate
+        // Unit billing: meters, stored prices and the unit's + property's fixed fees fill themselves in.
+        ...(() => {
+          const cfg = (tenant.unitId ? allUnits.find(u => u.id === tenant.unitId)?.config : undefined) ?? emptyUnitConfig();
+          const lines = otherChargeLines(cfg, propertyFees, allUnits.length || activeTenants.length, occupiedUnits);
+          const rd = options.readings?.[tenant.id];
+          const wCur = cfg.water.has ? Math.max(cfg.water.reading, rd?.water ?? cfg.water.reading) : 0;
+          const pCur = cfg.power.has ? Math.max(cfg.power.reading, rd?.power ?? cfg.power.reading) : 0;
+          return {
+            waterCurrentReading: wCur, waterPreviousReading: cfg.water.has ? cfg.water.reading : 0, waterUnitPrice: cfg.water.has ? cfg.water.price : 0, waterStandingFee: cfg.water.has ? cfg.water.standing : 0,
+            powerCurrentReading: pCur, powerPreviousReading: cfg.power.has ? cfg.power.reading : 0, powerUnitPrice: cfg.power.has ? cfg.power.price : 0,
+            otherCharges: (options.otherCharges || 0) + sumLines(lines),
+            otherChargesDescription: [options.otherChargesDescription, describeLines(lines)].filter(Boolean).join('; ')
+          };
+        })(),
+        // Fixed-fee money is collected by the agent to pay the vendor (a pass-through), unless the user chose otherwise.
+        otherSettlement: options.otherSettlement ?? ((tenant.unitId ? allUnits.find(u => u.id === tenant.unitId)?.config.fees.length : 0) || propertyFees.some(f => f.payer === 'tenant') ? 'agency' : null),
+        dueDate: options.dueDate || defaultDueDate(options.billingMonth)
       });
+      await this.rollMeterReadings(tenant.id, invoice.waterCurrentReading, invoice.powerCurrentReading);
 
       created.push(invoice);
     } catch (error: any) {
@@ -2227,13 +2273,13 @@ async updateInvoice(id: number, invoice: Partial<InvoiceInput>): Promise<void> {
       const currentInvoice = await this.getInvoiceById(id);
       if (currentInvoice) {
         const rentAmount = invoice.rentAmount ?? currentInvoice.rentAmount;
-        const waterAmount = ((invoice.waterCurrentReading ?? currentInvoice.waterCurrentReading) - 
-                            (invoice.waterPreviousReading ?? currentInvoice.waterPreviousReading)) * 
-                           (invoice.waterUnitPrice ?? currentInvoice.waterUnitPrice) + 
+        const waterAmount = Math.round(Math.max(0, (invoice.waterCurrentReading ?? currentInvoice.waterCurrentReading) -
+                            (invoice.waterPreviousReading ?? currentInvoice.waterPreviousReading)) *
+                           (invoice.waterUnitPrice ?? currentInvoice.waterUnitPrice)) +
                            (invoice.waterStandingFee ?? currentInvoice.waterStandingFee);
-        const powerAmount = ((invoice.powerCurrentReading ?? currentInvoice.powerCurrentReading) - 
-                            (invoice.powerPreviousReading ?? currentInvoice.powerPreviousReading)) * 
-                           (invoice.powerUnitPrice ?? currentInvoice.powerUnitPrice);
+        const powerAmount = Math.round(Math.max(0, (invoice.powerCurrentReading ?? currentInvoice.powerCurrentReading) -
+                            (invoice.powerPreviousReading ?? currentInvoice.powerPreviousReading)) *
+                           (invoice.powerUnitPrice ?? currentInvoice.powerUnitPrice));
         const totalAmount = rentAmount + waterAmount + powerAmount + 
                            (invoice.otherCharges ?? currentInvoice.otherCharges);
         
@@ -2322,6 +2368,10 @@ async updateProperty(id: number, property: Partial<PropertyInput>): Promise<void
   if (property.maxUnits !== undefined) {
     fields.push('max_units = ?');
     values.push(property.maxUnits);
+  }
+  if (property.config !== undefined) {
+    fields.push('property_config = ?');
+    values.push(stringifyConfig(property.config));
   }
   if (property.billingMode !== undefined) {
     fields.push('billing_mode = ?');
@@ -2695,8 +2745,8 @@ async checkUserLimits(userId: number): Promise<{
     const newPropertyId = await this.generatePropertyId();
 
     const query = `
-      INSERT INTO properties (id, user_id, company_id, name, address, description, image, agent_commission_rate, max_units, billing_mode, owner_phone, owner_email)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO properties (id, user_id, company_id, name, address, description, image, agent_commission_rate, max_units, billing_mode, owner_phone, owner_email, property_config)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     const result = await this.db!.run(query, [
@@ -2711,7 +2761,8 @@ async checkUserLimits(userId: number): Promise<{
       totalUnits,
       property.billingMode === 'rent_only' ? 'rent_only' : 'full',
       newOwnerPhone,
-      newEmail || null
+      newEmail || null,
+      stringifyConfig(property.config ?? null)
     ]);
 
     await this.stampRow('properties', newPropertyId, undefined, property.officeId);
@@ -3127,6 +3178,7 @@ async refreshCurrentUser(id: number): Promise<User | null> {
       ownerId: row.owner_id || null,
       ownerPhone: row.owner_phone || null,
       ownerEmail: row.owner_email || null,
+      config: parsePropertyConfig(row.property_config),
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -3275,6 +3327,7 @@ private mapToUnit(row: any): Unit {
     unitType: normalizeUnitType(row.unit_type),
     unitSize: normalizeUnitSize(row.unit_size),
     condition: normalizeUnitCondition(row.unit_condition),
+    config: parseUnitConfig(row.unit_config),
     status: normalizeUnitStatus(row.status),
     isOccupied: row.status ? row.status === 'occupied' : Boolean(row.is_occupied),
     createdAt: row.created_at,

@@ -1,3 +1,4 @@
+import { defaultDueDate, describeLines, emptyUnitConfig, otherChargeLines, sumLines } from '../../services/billing/billing';
 import React, { useState, useEffect } from 'react';
 import { firebaseSyncService } from '../../services/database/FirebaseSync';
 import { ChevronLeft, ChevronRight, Check, Calculator, Calendar, Zap, Droplets, FileText, Save, AlertCircle, Info, CreditCard, Users, Settings } from 'lucide-react';
@@ -116,6 +117,19 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
   const [saveError, setSaveError] = useState('');
   const oneOff = kind !== 'monthly';
   const [rentSettlement, setRentSettlement] = useState<Settlement>('commission');
+  const [dueEdited, setDueEdited] = useState(false);
+  const [bulkReadings, setBulkReadings] = useState<Record<number, { water?: number; power?: number }>>({});
+  const [meteredTenants, setMeteredTenants] = useState<{ id: number; name: string; unit: string; water?: number; power?: number }[]>([]);
+  // Due date follows the billing month (the 5th) until the user edits it.
+  useEffect(() => { if (!invoiceId && !dueEdited && formData.billingMonth) setFormData(prev => ({ ...prev, dueDate: defaultDueDate(prev.billingMonth) })); }, [formData.billingMonth, dueEdited, invoiceId]);
+  // Bulk: metered units need this month's reading.
+  useEffect(() => {
+    if (formData.tenantId !== ALL_TENANTS_ID || !formData.propertyId) { setMeteredTenants([]); return; }
+    void (async () => {
+      const [ts, us] = await Promise.all([database.getTenantsByProperty(formData.propertyId), database.getUnitsByProperty(formData.propertyId)]);
+      setMeteredTenants(ts.filter(t => t.isActive).flatMap(t => { const c = us.find(u => u.id === t.unitId)?.config; return c && (c.water.has || c.power.has) ? [{ id: t.id, name: t.name, unit: t.unitNumber || '', water: c.water.has ? c.water.reading : undefined, power: c.power.has ? c.power.reading : undefined }] : []; }));
+    })();
+  }, [formData.tenantId, formData.propertyId]);
   const [otherSettlement, setOtherSettlement] = useState<Settlement | ''>('');
   const rentSettlementField = (
     <label className="block text-sm font-medium text-ink-soft">
@@ -222,13 +236,8 @@ const AddInvoice: React.FC<AddInvoiceProps> = ({
           await loadInvoiceForEditing(invoice);
         }
       } else {
-        // Set default due date (30 days from now)
-        const dueDate = new Date();
-        dueDate.setDate(dueDate.getDate() + 30);
-        setFormData(prev => ({
-          ...prev,
-          dueDate: dueDate.toISOString().slice(0, 10)
-        }));
+        // Prepaid: January's invoice is due on 5 January (editable). 5 days after that is grace, then default.
+        setFormData(prev => ({ ...prev, dueDate: defaultDueDate(prev.billingMonth || new Date().toISOString().slice(0, 7)) }));
       }
     } catch (error) {
       console.error('Error loading initial data:', error);
@@ -317,7 +326,8 @@ const handleSave = async () => {
         dueDate: formData.dueDate,
         otherCharges: formData.otherCharges,
         otherChargesDescription: formData.otherChargesDescription,
-        otherSettlement: otherSettlement || null
+        otherSettlement: otherSettlement || null,
+        readings: bulkReadings
       });
 
       if (result.created.length === 0 && result.skipped.length > 0) {
@@ -395,6 +405,7 @@ const handleSave = async () => {
       savedInvoice = await database.getInvoiceById(invoiceId) as Invoice;
     } else {
       savedInvoice = await database.createInvoice(invoiceData);
+      await database.rollMeterReadings(formData.tenantId, invoiceData.waterCurrentReading, invoiceData.powerCurrentReading);
     }
 
     // Call onSave if provided, otherwise navigate back to invoices
@@ -452,9 +463,27 @@ const handleSave = async () => {
           waterStandingFee: lastInvoice.waterStandingFee || prev.waterStandingFee
         }));
       }
+      await applyUnitBilling();
     } catch (error) {
       console.error('Error loading previous readings:', error);
     }
+  };
+
+  /** Fill prices, standing fee, previous readings and the fixed-fee charges from the tenant's unit + the property (nothing to type per tenant). */
+  const applyUnitBilling = async () => {
+    const tenant = await database.getTenantById(formData.tenantId);
+    if (!tenant?.unitId) return;
+    const [unit, prop, units] = await Promise.all([database.getUnitById(tenant.unitId), database.getPropertyById(formData.propertyId), database.getUnitsByProperty(formData.propertyId)]);
+    if (!unit || !prop) return;
+    const cfg = unit.config ?? emptyUnitConfig();
+    const lines = otherChargeLines(cfg, prop.config?.fixedFees ?? [], units.length, units.filter(u => u.status === 'occupied').length);
+    setFormData(prev => ({
+      ...prev,
+      ...(cfg.water.has ? { waterPreviousReading: cfg.water.reading, waterUnitPrice: cfg.water.price, waterStandingFee: cfg.water.standing, includeWaterStanding: cfg.water.standing > 0 } : {}),
+      ...(cfg.power.has ? { includePower: true, powerPreviousReading: cfg.power.reading, powerUnitPrice: cfg.power.price } : {}),
+      ...(lines.length ? { otherCharges: sumLines(lines), otherChargesDescription: describeLines(lines) } : {})
+    }));
+    if (lines.length) setOtherSettlement(prev => prev || 'agency');   // fixed-fee money is a pass-through the agent pays to the vendor
   };
 
   const getPreviousMonth = (monthString: string) => {
@@ -465,11 +494,11 @@ const handleSave = async () => {
 
   const calculateTotals = () => {
     const waterConsumption = Math.max(0, formData.waterCurrentReading - formData.waterPreviousReading);
-    const waterAmount = (waterConsumption * formData.waterUnitPrice) + 
+    const waterAmount = Math.round(waterConsumption * formData.waterUnitPrice) +
                        (formData.includeWaterStanding ? formData.waterStandingFee : 0);
     
     const powerConsumption = Math.max(0, formData.powerCurrentReading - formData.powerPreviousReading);
-    const powerAmount = formData.includePower ? (powerConsumption * formData.powerUnitPrice) : 0;
+    const powerAmount = formData.includePower ? Math.round(powerConsumption * formData.powerUnitPrice) : 0;
     
     const totalAmount = formData.rentAmount + waterAmount + powerAmount + formData.otherCharges;
     
@@ -641,12 +670,27 @@ const handleSave = async () => {
                   <div>
                     <h4 className="font-medium text-purple-900 dark:text-purple-300 mb-1">Creating invoices for all tenants</h4>
                     <p className="text-purple-700 dark:text-purple-300 text-sm">
-                      One invoice will be generated per active tenant. Each invoice uses that tenant's own rent
-                      amount — water and power metering are skipped. Tenants who already have an invoice for
-                      this billing month will be skipped automatically.
+                      One invoice is generated per active tenant from the unit's own set-up: rent, water/power prices and
+                      standing fees, and fixed fees (unit and property) are filled in for you. Enter this month's meter
+                      readings below for metered units; a unit without a reading is billed no consumption. Tenants who
+                      already have an invoice for this billing month are skipped.
                     </p>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {isBulkMode && meteredTenants.length > 0 && (
+              <div className="border border-line rounded-lg p-3">
+                <h4 className="font-medium text-sm mb-2">Meter readings for {formData.billingMonth}</h4>
+                <div className="grid grid-cols-[1fr_110px_110px] gap-2 text-xs text-ink-subtle mb-1"><span>Tenant / unit</span><span>Water (last)</span><span>Power (last)</span></div>
+                {meteredTenants.map((t) => (
+                  <div key={t.id} className="grid grid-cols-[1fr_110px_110px] gap-2 items-center mb-1.5">
+                    <span className="text-sm truncate">{t.name} <span className="text-ink-subtle">{t.unit}</span></span>
+                    {t.water !== undefined ? <input type="number" min={t.water} className="px-2 py-1.5 border border-line rounded-lg text-sm" placeholder={String(t.water)} value={bulkReadings[t.id]?.water ?? ''} onChange={(e) => setBulkReadings(r => ({ ...r, [t.id]: { ...r[t.id], water: e.target.value === '' ? undefined : Number(e.target.value) } }))} /> : <span className="text-xs text-ink-subtle">-</span>}
+                    {t.power !== undefined ? <input type="number" min={t.power} className="px-2 py-1.5 border border-line rounded-lg text-sm" placeholder={String(t.power)} value={bulkReadings[t.id]?.power ?? ''} onChange={(e) => setBulkReadings(r => ({ ...r, [t.id]: { ...r[t.id], power: e.target.value === '' ? undefined : Number(e.target.value) } }))} /> : <span className="text-xs text-ink-subtle">-</span>}
+                  </div>
+                ))}
               </div>
             )}
 
@@ -668,7 +712,7 @@ const handleSave = async () => {
                 {errors.otherCharges && <p className="text-red-500 text-sm">{errors.otherCharges}</p>}
                 <label className="block text-sm font-medium text-ink-soft">
                   Due Date *
-                  <input type="date" value={formData.dueDate} onChange={(e) => updateFormData('dueDate', e.target.value)}
+                  <input type="date" value={formData.dueDate} onChange={(e) => { setDueEdited(true); updateFormData('dueDate', e.target.value); }}
                     className="mt-2 w-full px-3 py-2 border border-line-strong rounded-lg" />
                 </label>
                 {errors.dueDate && <p className="text-red-500 text-sm">{errors.dueDate}</p>}
@@ -1109,7 +1153,7 @@ const handleSave = async () => {
                 <input
                   type="date"
                   value={formData.dueDate}
-                  onChange={(e) => updateFormData('dueDate', e.target.value)}
+                  onChange={(e) => { setDueEdited(true); updateFormData('dueDate', e.target.value); }}
                   className={`w-full pl-10 pr-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
                     errors.dueDate ? 'border-red-500' : 'border-line-strong'
                   }`}

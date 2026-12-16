@@ -1,3 +1,6 @@
+import UnitBillingModal from '../../components/billing/UnitBillingModal';
+import FixedFeesEditor from '../../components/billing/FixedFeesEditor';
+import type { PropertyConfig } from '../../services/billing/billing';
 import React, { useState, useEffect } from 'react';
 import { formatKES } from '../../utils/FormatUtils';
 import LandlordPanel from '../../components/landlord/LandlordPanel';
@@ -57,6 +60,7 @@ interface PropertyFormData {
   description: string;
   agentCommissionRate: number;
   ownerPhone: string;
+  config?: PropertyConfig;
 }
 
 const Property: React.FC<PropertyProps> = ({ 
@@ -78,6 +82,7 @@ const Property: React.FC<PropertyProps> = ({
   const [selectedYear] = useState<number>(() => new Date().getFullYear());
   const [showEditModal, setShowEditModal] = useState(false);
   const [showLandlord, setShowLandlord] = useState(false);
+  const [showUnitBilling, setShowUnitBilling] = useState(false);
   const { accountType: sessionAccountType } = useSession();
   const [showDiscardDialog, setShowDiscardDialog] = useState(false);
   const [formData, setFormData] = useState<PropertyFormData>({
@@ -184,7 +189,8 @@ const Property: React.FC<PropertyProps> = ({
         address: property.address || '',
         description: property.description || '',
         agentCommissionRate: property.agentCommissionRate,
-        ownerPhone: property.ownerPhone || ''
+        ownerPhone: property.ownerPhone || '',
+        config: property.config ?? { fixedFees: [] }
       });
     }
     setFormErrors({});
@@ -219,7 +225,8 @@ const Property: React.FC<PropertyProps> = ({
         address: formData.address.trim() || undefined,
         description: formData.description.trim() || undefined,
         agentCommissionRate: formData.agentCommissionRate,
-        ownerPhone: formData.ownerPhone
+        ownerPhone: formData.ownerPhone,
+        config: formData.config ?? { fixedFees: [] }
       });
 
       await loadPropertyData();
@@ -386,6 +393,9 @@ return (
                 <ClipboardList className="w-4 h-4 mr-2" />
                 Sheet
               </button>
+              {property && property.billingMode !== 'rent_only' && (
+                <button onClick={() => setShowUnitBilling(true)} className="inline-flex items-center px-4 py-2 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted">Unit billing</button>
+              )}
               {sessionAccountType === 'agency' && property && (
                 <button onClick={() => setShowLandlord(true)} className="inline-flex items-center px-4 py-2 text-ink-soft bg-surface border border-line rounded-lg hover:bg-surface-muted">Landlord</button>
               )}
@@ -775,6 +785,8 @@ return (
                 )}
               </div>
 
+              <FixedFeesEditor value={formData.config ?? { fixedFees: [] }} onChange={(config) => setFormData({ ...formData, config })} />
+
               <div>
                 <label className="block text-sm font-medium text-ink-soft mb-2">
                   Owner Phone (Safaricom) *
@@ -946,6 +958,7 @@ return (
         recipients={property?.tenants?.map(t => ({ id: t.id, name: t.name, phone: t.phone })) ?? []}
         senderSignature={senderSignature}
       />
+      {showUnitBilling && property && <UnitBillingModal propertyId={propertyId} propertyName={property.name} onClose={() => { setShowUnitBilling(false); void loadPropertyData(); }} />}
       {showLandlord && property && (
         <LandlordPanel propertyId={propertyId} propertyName={property.name} brand={brandForAgreement()} onClose={() => setShowLandlord(false)} />
       )}

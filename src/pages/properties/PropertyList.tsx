@@ -1,3 +1,4 @@
+import UnitBillingModal from '../../components/billing/UnitBillingModal';
 import { isEnterpriseTier } from '../../services/tier';
 import PageHeader, { HeaderAction } from '../../components/ui/PageHeader';
 import { formatKES } from '../../utils/FormatUtils';
@@ -50,6 +51,7 @@ interface PropertyFormData {
   billingMode: 'rent_only' | 'full';
   ownerPhone: string;
   ownerEmail: string;
+  config?: import("../../services/billing/billing").PropertyConfig;
   officeId?: string;
 }
 
@@ -93,12 +95,14 @@ const Properties: React.FC<PropertyListProps> = ({
     companyId: undefined,
     billingMode: 'full',
     ownerPhone: '',
-    ownerEmail: ''
+    ownerEmail: '',
+    config: { fixedFees: [] }
   });
   const [formErrors, setFormErrors] = useState<Partial<PropertyFormData>>({});
   const [unitSpecs, setUnitSpecs] = useState<UnitSpec[]>([newUnitSpec()]);
   const [unitError, setUnitError] = useState('');
   const [landlord, setLandlord] = useState<LandlordDraft>(emptyLandlord());
+  const [setupProp, setSetupProp] = useState<{ id: number; name: string } | null>(null);
   const [landlordInternal, setLandlordInternal] = useState(false);
   useEffect(() => { if (accountType === 'agency') void landlordApi.caps().then(setLandlordInternal); }, [accountType]);
   
@@ -215,7 +219,8 @@ const Properties: React.FC<PropertyListProps> = ({
       companyId: undefined,
       billingMode: 'full',
       ownerPhone: '',
-      ownerEmail: ''
+      ownerEmail: '',
+      config: { fixedFees: [] }
     });
     setFormErrors({});
     setUnitSpecs([newUnitSpec()]);
@@ -312,6 +317,7 @@ const Properties: React.FC<PropertyListProps> = ({
         billingMode: formData.billingMode,
         ownerPhone: formData.ownerPhone,
         ownerEmail: formData.ownerEmail.trim(),
+        config: formData.config ?? { fixedFees: [] },
         officeId: formData.officeId ?? headerOfficeId ?? undefined
       };
 
@@ -329,6 +335,8 @@ const Properties: React.FC<PropertyListProps> = ({
       await loadProperties();
       setShowAddModal(false);
       setLandlord(emptyLandlord());
+      // Itemised properties: set up each unit's condition, meters and fees right away (skippable, editable later).
+      if (formData.billingMode !== 'rent_only' && created?.id != null) setSetupProp({ id: created.id, name: propertyInput.name });
       console.log('Property created successfully', propertyInput);
       resetForm();
     } catch (error) {
@@ -356,7 +364,8 @@ const Properties: React.FC<PropertyListProps> = ({
         maxUnits: formData.maxUnits,
         billingMode: formData.billingMode,
         ownerPhone: formData.ownerPhone,
-        ownerEmail: formData.ownerEmail.trim()
+        ownerEmail: formData.ownerEmail.trim(),
+        config: formData.config ?? { fixedFees: [] }
       });
       if (extraUnits.length) {
         await database.createUnitsFromSpecs(selectedProperty.id, extraUnits);
@@ -398,7 +407,8 @@ const Properties: React.FC<PropertyListProps> = ({
       companyId: property.companyId,
       billingMode: property.billingMode || 'full',
       ownerPhone: property.ownerPhone || '',
-      ownerEmail: property.ownerEmail || ''
+      ownerEmail: property.ownerEmail || '',
+      config: property.config ?? { fixedFees: [] }
     });
     setUnitSpecs([newUnitSpec()]);
     setUnitError('');
@@ -860,6 +870,7 @@ const Properties: React.FC<PropertyListProps> = ({
       )}
 
       {/* Property Form Modals */}
+      {setupProp && <UnitBillingModal propertyId={setupProp.id} propertyName={setupProp.name} onClose={() => setSetupProp(null)} />}
       <PropertyModal
         isOpen={showAddModal}
         onClose={handleCloseAddModal}

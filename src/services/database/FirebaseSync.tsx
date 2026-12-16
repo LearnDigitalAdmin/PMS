@@ -1,4 +1,5 @@
 // services/sync/FirebaseSyncService.ts - SIMPLIFIED VERSION
+import { parsePropertyConfig } from '../billing/billing';
 import { idHighWater } from './idHighWater';
 import { isEnterpriseTier } from '../tier';
 import { initializeApp } from 'firebase/app';
@@ -873,9 +874,9 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
           INSERT INTO properties (
             id, user_id, company_id, name, address, description, image,
             agent_commission_rate, max_units, billing_mode, is_restricted,
-            owner_id, owner_phone, owner_email, created_at, updated_at
+            owner_id, owner_phone, owner_email, property_config, created_at, updated_at
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         `, [
           data.localId,  // Use exact ID from Firebase
           data.userId || userId,
@@ -890,7 +891,8 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
           restrictedFlag,
           typeof data.ownerId === 'string' && /^PYP-\d{4,}$/.test(data.ownerId) ? data.ownerId : null,
           typeof data.ownerPhone === 'string' && data.ownerPhone.trim() ? data.ownerPhone.trim() : null,
-          typeof data.ownerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(data.ownerEmail.trim()) ? data.ownerEmail.trim().toLowerCase() : null
+          typeof data.ownerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(data.ownerEmail.trim()) ? data.ownerEmail.trim().toLowerCase() : null,
+          data.config ? JSON.stringify(data.config) : null
         ]);
         
         console.log(`✅ Created property ${data.localId} for user ${userId}`);
@@ -902,6 +904,7 @@ private async upsertProperty(userId: number, data: any): Promise<boolean> {
         description: data.description || local.description,
         image: data.image || local.image,
         agentCommissionRate: data.agentCommissionRate ?? local.agentCommissionRate,
+        config: data.config ? parsePropertyConfig(data.config) : local.config,
         maxUnits: data.maxUnits || local.maxUnits,
         billingMode: (data.billingMode === 'rent_only' || data.billingMode === 'full') ? data.billingMode : local.billingMode
       });
@@ -933,9 +936,9 @@ private async upsertUnit(propertyId: number, data: any): Promise<boolean> {
       await database.db!.run(`
         INSERT OR IGNORE INTO units (
           id, property_id, unit_number, rent_amount, deposit_amount,
-          unit_type, unit_size, unit_condition, status, is_occupied, created_at, updated_at
+          unit_type, unit_size, unit_condition, unit_config, status, is_occupied, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `, [
         data.localId,  // Use exact ID from Firebase
         propertyId,
@@ -945,6 +948,7 @@ private async upsertUnit(propertyId: number, data: any): Promise<boolean> {
         unitType,
         unitSize,
         unitCondition,
+        data.config ? JSON.stringify(data.config) : null,
         status,
         status === 'occupied' ? 1 : 0,
         new Date().toISOString(),
@@ -955,7 +959,7 @@ private async upsertUnit(propertyId: number, data: any): Promise<boolean> {
       await database.db!.run(`
         UPDATE units
         SET unit_number = ?, rent_amount = ?, deposit_amount = ?, unit_type = ?, unit_size = ?,
-            unit_condition = ?, status = ?, is_occupied = ?, updated_at = ?
+            unit_condition = ?, unit_config = COALESCE(?, unit_config), status = ?, is_occupied = ?, updated_at = ?
         WHERE id = ?
       `, [
         data.unitNumber || local.unitNumber,
@@ -964,6 +968,7 @@ private async upsertUnit(propertyId: number, data: any): Promise<boolean> {
         unitType,
         unitSize,
         unitCondition,
+        data.config ? JSON.stringify(data.config) : null,
         status,
         status === 'occupied' ? 1 : 0,
         new Date().toISOString(),
@@ -1451,6 +1456,7 @@ private async upsertPayment(invoiceId: number, data: any): Promise<void> {
             unitType: unit.unitType,
             unitSize: unit.unitSize,
             condition: unit.condition,
+            config: unit.config ?? null,
             status: unit.status,
             isOccupied: unit.status === 'occupied',
             rentAmount: unit.rentAmount,

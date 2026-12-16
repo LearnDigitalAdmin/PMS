@@ -23,4 +23,11 @@ export function isInvoiceOverdue(inv: InvoiceLike, now: Date = new Date()): bool
   return new Date(inv.dueDate || inv.createdAt || now) < now;
 }
 
+/** Past due AND past the 5-day grace period: the late-payment terms of the tenancy now apply. */
+export function isInvoiceInDefault(inv: InvoiceLike, now: Date = new Date()): boolean {
+  if (!isInvoiceOverdue(inv, now)) return false;
+  const due = new Date(inv.dueDate || inv.createdAt || now); due.setDate(due.getDate() + 5);
+  return due < now;
+}
+
 export const INVOICE_STATUS_LABEL: Record<InvoiceStatus, string> = { paid: 'Paid', partial: 'Partial', unpaid: 'Unpaid' };

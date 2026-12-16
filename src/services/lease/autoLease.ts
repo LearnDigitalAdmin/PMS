@@ -4,6 +4,7 @@
 import { database } from '../database/Database';
 import { leaseApi } from './leaseApi';
 import { cloneDefaults } from './defaultClauses';
+import { leaseExtrasForUnit } from './unitExtras';
 import { generateLeasePDF } from '../pdf/LeasePDF';
 import { pdfToBase64 } from '../pdf/PDFService';
 import { storedPartyName } from '../settings/BrandingSettings';
@@ -24,6 +25,7 @@ export async function autoCreateLease(t: { id: number | string; propertyId: numb
       tenantId: t.id, propertyId: t.propertyId, unitNumber: t.unitNumber || '', propertyName: property?.name || '', premises: property?.name || '',
       landlordName: landlordName || 'The Landlord', tenantIdNo: t.nationalId != null ? String(t.nationalId) : '', startDate: start, endDate: end,
       rent: t.rentAmount, deposit: t.depositAmount ?? t.rentAmount, dueDay: 5, noticeDays: 30, clauses: cloneDefaults(),
+      ...((await leaseExtrasForUnit(t.propertyId, t.unitNumber || '')) ?? {}),
     };
     const { id } = await leaseApi.save(input);
     if (!AUTO_ISSUE || !landlordName) return;   // no landlord name yet: stays a draft (Leases > Edit / issue), so a lease never goes out in the name "The Landlord"
